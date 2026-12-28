@@ -109,14 +109,19 @@ Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-no
 ## Private claims and nodes
 
 A claim is private when its signer says so as they make it: `"exposure": "PRIVATE"` in `POST /api/claims`, or in the
-answer to a request link. It stays private, and a public claim can't become private: it has gone out by then.
+answer to a request link. It stays private, and a public claim can't become private: it has gone out by then. What its
+signer adds to a claim is as the claim is. Every route that can't keep the word refuses it (`heedExposure`), before it
+saves anything.
 
 - Everyone sees that it is there, greyed out, and the public nodes it connects. Nothing else about it.
   Those are the nodes that were public when it was signed: anyone can make a page of an address, and trying one
   must not show what a claim is about. A node that became public later has one grey mark, without a number.
+  A held claim (`claim_holds`) marks no node, private or public.
 - Its signer reads it in full: signed in, or with the key they signed with (`x-lt-request-key`).
 - It is in no feed, count, score or picture, and never goes to Bluesky or the graph pipeline.
 - Its files are kept in `LT_PRIVATE_FILES`. A video for it is uploaded with `exposure=PRIVATE` too.
+- Its signer can say the same in public: `"replace": true` puts the public claim in its place. The database holds one of
+  each, so without it the answer is 409, to that signer alone.
 
 A node is private when its row says so: `UPDATE "Node" SET exposure = 'PRIVATE' WHERE id = ...`. It is greyed out in
 the graph and wherever a claim names it.
@@ -125,12 +130,31 @@ the graph and wherever a claim names it.
 - A letter to it or from it opens for who wrote it and who asked for it. Everyone else sees the words.
 - A credential about it is gone from the lists, and its record on Bluesky is not linked from here.
 - An account's node goes with the DID it signs with and the files it uploaded.
+- A claim that it is the same as something else (`SAME_AS`, `HAS_ACCOUNT`) is read by its signer only, like a private one,
+  and connects nothing.
 - Looking up its address finds what an address nobody wrote finds. Whoever makes a public claim about it sees it greyed.
 
 `src/lib/shown.ts` has the rules, and `src/lib/prisma.ts` puts them on the only database client, so every read is under
 them. `src/lib/exposure.ts` decides who sees more. `npm run test:private` saves private claims in the dev database, asks
 every GET route the app has for what is in them, tries the ways around it, and takes them away again. It runs the
 graph pipeline too, from `../trust-claim-data-pipeline` or `LT_PIPELINE_DIR`.
+
+**Going back to code without `src/lib/shown.ts`** (before 143c45a): that code shows private claims to everyone, in the
+feed and by number, and private nodes with their name and address. First, with the server stopped:
+
+1. `SELECT id FROM "Node" WHERE exposure <> 'PUBLIC'`. If there are any, don't go back that far: the old code can't hide
+   them, or the claims that name them.
+2. Take the private claims and the rows of their files out, in `psql`, and keep the two files where only you can read them:
+
+   ```sql
+   \copy (SELECT * FROM "Claim" WHERE exposure <> 'PUBLIC') TO 'private-claims.csv' CSV HEADER
+   \copy (SELECT * FROM "Image" WHERE url LIKE 'closed:%') TO 'private-files.csv' CSV HEADER
+   DELETE FROM "Image" WHERE url LIKE 'closed:%';
+   DELETE FROM "Claim" WHERE exposure <> 'PUBLIC';
+   ```
+
+3. Leave the column `exposure` and the folder `LT_PRIVATE_FILES` as they are. Back on this code,
+   `\copy "Claim" FROM 'private-claims.csv' CSV HEADER`, and the same for `"Image"`, puts them back.
 
 ## Run the application locally
 

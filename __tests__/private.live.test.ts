@@ -281,7 +281,9 @@ live('nothing private comes out', () => {
   afterAll(async () => {
     if (!users) return;
     await new Promise((done) => setTimeout(done, 3000)); // the pipeline is told of a claim after its reply, and may still be at it
-    const claims = [...Object.values(ids), ...Object.values(open), ...added];
+    // Those a failed run has saved, by a route that should have refused them, are found by their words and signer.
+    const strays = (await db.query('SELECT id FROM "Claim" WHERE subject LIKE $1 OR "issuerId" = ANY($2)', [`%${W}%`, users.map(String)])).rows.map((r: any) => r.id);
+    const claims = [...Object.values(ids), ...Object.values(open), ...added, ...strays];
     const requests = (await db.query('SELECT id, document_url FROM testimonial_requests WHERE subject_uri = ANY($1)', [[...links]])).rows;
     const requestIds = requests.map((r: any) => r.id);
     claims.push(...(await db.query('SELECT claim_id FROM request_answers WHERE request_id = ANY($1)', [requestIds])).rows.map((r: any) => r.claim_id));
@@ -610,6 +612,167 @@ live('nothing private comes out', () => {
     }
   });
 
+  // ── Asked for private ──────────────────────────────────────────────────────
+
+  const REFUSED = 'This makes public claims only. Send a private one to /api/claims.';
+  const additionTo = async (id: number) => (await one('SELECT claim_id FROM request_answers WHERE adds_to = $1 ORDER BY claim_id DESC', [id]))?.claim_id as number;
+  /** Somebody's answer in public, in the graph. */
+  async function answerAs(name: string, theirKey: Record<string, string>, body: object = {}): Promise<number> {
+    const { token: request } = await asked('endorsement');
+    const id = (await post(`/api/testimonial-requests/${request}/answers`, { words: `Some words ${letters(6)}`, name, ...body }, theirKey)).json.claim.id;
+    added.push(id);
+    await pipeline(id);
+    return id;
+  }
+
+  it('10. asked for private, no route that saves passes over the word', async () => {
+    // These keep a claim private, or say why not. Those with a file in their form read it themselves: each is tried below.
+    const keep = ['/api/claims', '/api/v4/claims', '/api/testimonial-requests/:token/answers', '/api/claims/:id/correction', '/api/claims/:id/additions'];
+    const forms = ['/api/claim/v2', '/api/video/upload', '/api/testimonial-requests/:token/document'];
+    const bad: string[] = [];
+    await all(['post', 'put', 'patch'].flatMap((method) => routes(method).flatMap((route) => {
+      const refused = async (at: string, body: object) => {
+        const { status, json } = await ask(at, { method: method.toUpperCase(), body, headers: { ...signer, ...lan } });
+        if (status !== 400 || json?.error !== REFUSED) bad.push(`${method} ${at}: ${status}`);
+      };
+      const at = filled(route, ['1']);
+      return [() => refused(`${at}?exposure=PRIVATE`, said), ...(keep.includes(route) ? [] : [() => refused(at, { ...said, exposure: 'PRIVATE' })])];
+    })));
+    expect(bad).toEqual([]);
+    expect(forms.every((route) => [...routes('post'), ...routes('put')].includes(route))).toBe(true);
+
+    // What is added to a public answer is public. Asked otherwise, nothing of it is there: no claim, no file.
+    const { getBucketName, getS3Client } = await import('../src/api/video/upload');
+    const theirKey = keyed();
+    const id = await answerAs('Somebody', theirKey);
+    const { videoUrl } = (await upload(word('kept'), 'PRIVATE', theirKey)).json;
+    for (const body of [{ drawnName: 'M10 10L200 100L300 40L400 150' }, { link: `https://example.org/link-${letters(8)}` }, { videoUrl }, { signIn: true }, { email: 'x@example.org', code: '1' }]) {
+      expect([body, (await post(`/api/claims/${id}/additions`, { ...body, exposure: 'PRIVATE' }, { ...signer, ...theirKey })).status]).toEqual([body, 409]);
+      expect((await post(`/api/claims/${id}/additions`, { ...body, exposure: 'HIDDEN' }, theirKey)).status).toBe(400);
+    }
+    fs.rmSync(path.join(process.env.LT_PRIVATE_FILES!, videoUrl.slice(7)));
+    expect(await one('SELECT (SELECT count(*) FROM request_answers WHERE adds_to = $1)::int AS claims, (SELECT count(*) FROM "Image" WHERE "claimId" = $1)::int AS files', [id])).toEqual({ claims: 0, files: 0 });
+    expect((await getS3Client().listObjectsV2({ Bucket: getBucketName(), Prefix: `images/drawn-names/${id}_` }).promise()).KeyCount).toBe(0);
+    // Nor is an answer that went out made private by sending it again.
+    const { token: request } = await asked('endorsement');
+    const twice = keyed();
+    added.push((await post(`/api/testimonial-requests/${request}/answers`, { words: 'In public', name: 'Somebody' }, twice)).json.claim.id);
+    expect((await post(`/api/testimonial-requests/${request}/answers`, { words: 'In public', name: 'Somebody', exposure: 'PRIVATE' }, twice)).status).toBe(409);
+
+    // The old form has the claim as text in it.
+    const uploads = () => (fs.existsSync('uploads') ? fs.readdirSync('uploads').length : 0);
+    const before = uploads();
+    const form = new FormData();
+    form.append('dto', JSON.stringify({ ...said, exposure: 'PRIVATE' }));
+    form.append('images', new Blob([picture(word('form'))], { type: 'image/png' }), 'a.png');
+    expect(await ask('/api/claim/v2', { method: 'POST', body: form, headers: signer })).toMatchObject({ status: 400, json: { error: REFUSED } });
+    expect(uploads()).toBe(before);
+    expect(await one('SELECT count(*)::int AS n FROM "Claim" WHERE subject = $1 AND "issuerId" = $2', [said.subject, String(users[0])])).toEqual({ n: 0 });
+    // So has the file somebody puts with a request for a letter.
+    const letter = await asked('letter');
+    const file = new FormData();
+    file.append('exposure', 'PRIVATE');
+    file.append('document', new Blob([Buffer.from(await (await PDFDocument.create()).save())], { type: 'application/pdf' }), 'Letter.pdf');
+    expect(await ask(`/api/testimonial-requests/${letter.token}/document`, { method: 'PUT', body: file, headers: { 'x-lt-request-key': letter.key } })).toMatchObject({ status: 400, json: { error: REFUSED } });
+    expect((await ask(`/api/testimonial-requests/${letter.token}/document.pdf`)).status).toBe(404);
+  });
+
+  it('11. a link to the signer’s own page, when that is a private node: nothing says that it is theirs', async () => {
+    const name = 'Ann Example';
+    for (const when of ['before', 'after']) {
+      const page = `https://example.org/page-${letters(8)}`;
+      links.add(page);
+      const [{ id: node }] = (await db.query(`INSERT INTO "Node" ("nodeUri", name, "entType", descrip) VALUES ($1, 'A page', 'PERSON', '') RETURNING id`, [page])).rows;
+      const hide = async () => {
+        await db.query(`UPDATE "Node" SET exposure = 'PRIVATE' WHERE id = $1`, [node]);
+        await new Promise((done) => setTimeout(done, 1200));
+      };
+      if (when === 'before') await hide();
+      const theirKey = keyed();
+      const answer = await answerAs(name, theirKey);
+      expect((await post(`/api/claims/${answer}/additions`, { link: page }, theirKey)).status).toBe(200);
+      const addition = await additionTo(answer);
+      added.push(addition);
+      await pipeline(addition);
+      await db.query('DELETE FROM claim_holds WHERE claim_id = ANY($1)', [[answer, addition]]); // an asker with trust: nothing else hides them
+      if (when === 'after') await hide();
+
+      const itself = { id: addition, exposure: 'PRIVATE' };
+      expect(await ask(`/api/claims/${addition}`)).toMatchObject({ status: 403, json: { success: false, error: 'Private', claim: itself, connects: [] } });
+      const inGraph = await ask(`/api/claim_graph/${addition}`);
+      expect(inGraph.json).toMatchObject({ count: 1, nodes: [{ id: `claim-${addition}`, name: 'Private', edgesFrom: [], edgesTo: [] }] });
+      const claimNode = await nodeAt(pageOf(addition));
+      const signerNode = await nodeAt(`${pageOf(answer)}?signer`);
+      const about = [`/api/claims/${addition}`, `/api/claim/${addition}`, `/api/claim_graph/${addition}`, `/api/graph/${addition}`, `/api/reports/claim/${addition}`, `/api/page-title/${addition}`, `/api/share/${addition}`, `/claims/${addition}`, `/api/node/${claimNode}`, `/api/node/${claimNode}/expand`, `/api/node/${node}`, `/api/node/${node}/expand`];
+      for (const at of about) {
+        const { text } = await ask(at);
+        expect([when, at, [name, 'SAME_AS', '?signer', page, `node-${signerNode}`].filter((tell) => text.includes(tell))]).toEqual([when, at, []]);
+      }
+      // Nor from the other side: the signer's answer, and whatever is asked by their address.
+      const uri = encodeURIComponent(`${pageOf(answer)}?signer`);
+      for (const at of [`/api/claims/${answer}`, `/api/claim_graph/${answer}`, `/api/request-views/endorsement/${answer}`, `/api/reports/claim/${answer}`, `/api/node/${signerNode}`, `/api/node/${signerNode}/expand`, `/api/claims/subject/${uri}`, `/api/claim?subject=${uri}`, `/api/identity/subjects?uri=${uri}`, `/api/graph/${uri}`, `/api/reports/entity/${uri}`]) {
+        const { text } = await ask(at);
+        expect([when, at, ['SAME_AS', page, greyAddress(node), `${addition}`].filter((tell) => text.includes(tell))]).toEqual([when, at, []]);
+      }
+      expect((await ask(`/api/claim?subject=${uri}`)).json).toMatchObject({ claims: [], pagination: { total: 0 } });
+
+      // Its signer reads it in full, and it takes one link, as any answer.
+      expect((await ask(`/api/claims/${addition}`, { headers: theirKey })).json.claim).toMatchObject({ claim: 'SAME_AS', object: page, author: name });
+      expect((await post(`/api/claims/${answer}/additions`, { link: page }, theirKey)).json).toEqual({ success: true });
+      expect((await post(`/api/claims/${answer}/additions`, { link: 'https://example.org/another' }, theirKey)).status).toBe(409);
+      expect(await additionTo(answer)).toBe(addition);
+    }
+  });
+
+  it('12. an answer held out of the graph is held in private too, until somebody stands behind it', async () => {
+    const page = `https://example.org/held-${letters(8)}`;
+    links.add(page);
+    added.push((await post('/api/claims', { subject: page, claim: 'rated', statement: `Public ${letters(6)}` }, someone)).json.claim.id);
+    await pipeline(added[added.length - 1]);
+    const at = await nodeAt(page);
+    const seen = async () => (await Promise.all([`/api/node/${at}`, `/api/node/${at}/expand`, `/api/claim_graph/${added[added.length - 1]}`, `/api/graph/${encodeURIComponent(page)}`, `/api/node/private-${at}`].map((from) => ask(from)))).map(({ status, text }) => [status, text]);
+    const before = await seen();
+    const { token: request } = await asked('endorsement', 'Somebody', page);
+    ids.held = (await post(`/api/testimonial-requests/${request}/answers`, { words: word('held'), name: said.author, exposure: 'PRIVATE' }, keyed())).json.claim.id;
+    expect(await one('SELECT reason FROM claim_holds WHERE claim_id = $1', [ids.held])).toEqual({ reason: 'asker-without-trust' });
+    expect(await seen()).toEqual(before);
+    // It is there for who looks at it itself, like a held one in public.
+    expect((await ask(`/api/claims/${ids.held}`)).json.connects.map((n: any) => n.id)).toEqual([at]);
+    expect((await ask(`/api/claim_graph/${ids.held}`)).json.nodes.map((n: any) => n.id)).toEqual([`claim-${ids.held}`, at]);
+    await db.query('DELETE FROM claim_holds WHERE claim_id = $1', [ids.held]);
+    expect(greyOf((await ask(`/api/node/${at}`)).json).map((e: any) => e.claimId)).toEqual([ids.held]);
+  });
+
+  it('13. the same words in private and then in public: its signer may, and nobody else learns of it', async () => {
+    const words = { subject: neighbour, claim: 'rated', statement: `Said twice ${letters(8)}` };
+    ids.again = (await post('/api/claims', { ...words, exposure: 'PRIVATE' }, signer)).json.claim.id;
+    // Somebody else says them like words that nobody said before.
+    const as = async (body: object, headers: Record<string, string>) => {
+      const reply = await post('/api/claims', body, headers);
+      if (reply.json.claim?.id) added.push(reply.json.claim.id);
+      return [reply.status, Object.keys(reply.json), reply.json.code];
+    };
+    expect(await as(words, someone)).toEqual(await as({ ...words, statement: `Never said ${letters(8)}` }, someone));
+    // Nor can they try what a private answer says, by its signer's address.
+    const guess = async (statement: string) => as({ subject: neighbour, claim: 'ENDORSES', statement, sourceURI: `${pageOf(ids.answer)}?signer`, inviteToken: token }, {});
+    const { statement } = await one('SELECT statement FROM "Claim" WHERE id = $1', [ids.answer]);
+    expect(await guess(statement)).toEqual(await guess(`${statement} not`));
+    expect((await guess(statement))[0]).toBe(403);
+
+    // Its signer is told which one it is, and with replace the public one takes its place.
+    const there = await post('/api/claims', words, signer);
+    expect([there.status, there.json.existingClaim]).toMatchObject([409, { id: ids.again, exposure: 'PRIVATE' }]);
+    expect((await ask(`/api/claims/${ids.again}`)).status).toBe(403);
+    const kept = await post('/api/claims', { ...words, exposure: 'PRIVATE', replace: true }, signer);
+    expect([kept.status, kept.json.claim.exposure]).toEqual([200, 'PRIVATE']);
+    const { status, json } = await post('/api/claims', { ...words, replace: true }, signer);
+    expect([status, json.replacedClaimId, json.claim.exposure]).toEqual([200, kept.json.claim.id, undefined]);
+    open.again = json.claim.id;
+    expect((await ask(`/api/claims/${open.again}`)).json.claim.statement).toBe(words.statement);
+    for (const gone of [ids.again, kept.json.claim.id]) expect((await ask(`/api/claims/${gone}`)).status).toBe(404);
+    delete ids.again;
+  });
+
   // ── What everyone does see ─────────────────────────────────────────────────
 
   it('says that it is there, and which public nodes it connects', async () => {
@@ -768,5 +931,5 @@ it('one client reads the database, one module opens what is private, and no SQL 
   expect(having(/new PrismaClient\b/)).toEqual(['lib/prisma.ts']);
   // lib/shown.ts is the rules: it looks for the credentials they are about.
   expect(having(/\b(FROM|JOIN)\s+"?(Claim|Node|Edge|Image|Credential|uri_entities)\b/)).toEqual(['lib/prisma.ts', 'lib/shown.ts']);
-  expect(having(/import \{[^}]*\b(opened|privateClaimsAbout|privateClaimsBy)\b[^}]*\} from '[^']*\/prisma'/)).toEqual(['lib/exposure.ts']);
+  expect(having(/import \{[^}]*\b(opened|privateClaimsAbout|privateClaimsBy|privateClaimWith|withheldLevel)\b[^}]*\} from '[^']*\/prisma'/)).toEqual(['lib/exposure.ts']);
 });

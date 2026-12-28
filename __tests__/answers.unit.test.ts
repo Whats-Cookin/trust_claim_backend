@@ -2,7 +2,7 @@
 const db: any = {
   claim: { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }: any) => ({ ...data })) },
   node: { findUnique: jest.fn(), upsert: jest.fn() },
-  requestAnswer: { create: jest.fn(), findFirst: jest.fn(async () => null) },
+  requestAnswer: { create: jest.fn(), findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   testimonialRequest: { findUnique: jest.fn() },
   oidcClient: { findUnique: jest.fn(async () => null) },
   $queryRaw: jest.fn(async () => [{ id: BigInt(77) }]),
