@@ -153,7 +153,8 @@ export function renderPage(view: RequestView) {
       .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 
     // The same app nginx serves without a policy; helmet's is for the API (see renderInvitePage).
-    res.removeHeader('Content-Security-Policy');
+    // Google's button needs to be told which site it is on, and to answer from its own window.
+    for (const header of ['Content-Security-Policy', 'Referrer-Policy', 'Cross-Origin-Opener-Policy']) res.removeHeader(header);
     res.set('Cache-Control', 'no-store');
     return res.status(page.page === 'gone' ? 404 : 200).type('html').send(html);
   };
