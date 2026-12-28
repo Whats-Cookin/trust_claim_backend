@@ -9,7 +9,7 @@ import { NextFunction, Request, Response } from 'express';
 import type { Exposure, Image, TestimonialRequest } from '@prisma/client';
 import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
-import { askedExposure, databaseFor, greyClaim, isPrivate } from '../lib/exposure';
+import { askedExposure, databaseFor, greyClaim, isPrivate, privateAnswersTo, publicAnswersTo } from '../lib/exposure';
 import { GREY_NAME, isClosed } from '../lib/shown';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
@@ -53,7 +53,7 @@ async function unsignedOn(request: TestimonialRequest): Promise<{ by: string; cl
   const claim = answer && (await inside.claim.findUnique({ where: { id: answer.claimId } }));
   const by = claim && unsignedBy(claim);
   if (!by) return null;
-  const media = await prisma.image.findMany({ where: { claimId: claim.id } });
+  const media = await inside.image.findMany({ where: { claimId: claim.id } });
   return { by, claimId: claim.id, file: letterOn(media)?.original };
 }
 /** For the page: only while the PDF there is the one that was put up. */
@@ -245,14 +245,15 @@ export async function listAnswers(req: Request, res: Response): Promise<any> {
   const request = await requestFor(req.params.token);
   const key = keyHash(req.headers[KEY_HEADER]);
   if (!request?.view || !key || request.ownerKeyHash !== key) return res.status(404).json({ error: 'Not found' });
-  const rows = await prisma.requestAnswer.findMany({ where: { requestId: request.id, addsTo: null }, orderBy: { claimId: 'desc' } });
-  const answers = (await Promise.all(rows.map((r) => loadPiece(r.claimId)))).filter(Boolean);
+  const { ids, db } = await publicAnswersTo(request.id);
+  const answers = (await Promise.all(ids.map((id) => loadPiece(id, db)))).filter(Boolean);
   return res.set('Cache-Control', 'no-store').json({ answers });
 }
 
 // PUT /api/testimonial-requests/:token { name, link } : whoever holds the asker's key puts their
 // name or link right, and the link they sent stays the same. An answer is signed about the link it
-// was asked for, so after the first one the request stands.
+// was asked for, so after the first one the request stands. A private one does not hold it: that would
+// tell the asker that it is there. It stays about the link it was signed for.
 export async function changeRequest(req: Request, res: Response): Promise<any> {
   const request = await requestFor(req.params.token);
   const view = viewNamed(request?.view);
@@ -261,7 +262,7 @@ export async function changeRequest(req: Request, res: Response): Promise<any> {
   const asker = await readAsker(view, req.body);
   if ('error' in asker) return res.status(400).json(asker);
   const { count } = await prisma.testimonialRequest.updateMany({
-    where: { id: request.id, answers: { none: {} } },
+    where: { id: request.id, answers: { every: { claimId: { in: await privateAnswersTo(request.id) } } } },
     data: { subjectName: asker.name, requesterName: asker.name, subjectUri: asker.link },
   });
   return count ? res.json(asker) : res.status(409).json({ error: 'Someone has already answered' });

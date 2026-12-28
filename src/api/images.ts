@@ -1,8 +1,26 @@
 import { Request, Response } from 'express';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import { fileUri } from '../lib/addresses';
 import { closedFile } from '../lib/closedFiles';
 import { databaseForFiles } from '../lib/exposure';
-import { prisma } from '../lib/prisma';
+import { isReadableMediaUrl } from '../lib/media';
+import { inside, prisma } from '../lib/prisma';
 import { isClosed } from '../lib/shown';
+
+/** A file whose address in storage says whose it is: it comes through here, and the address stays here. */
+async function sendStored(imageId: number, req: Request, res: Response): Promise<void> {
+  const row = await inside.image.findUnique({ where: { id: imageId }, select: { url: true } });
+  const range = req.headers.range;
+  const file = row && isReadableMediaUrl(row.url) ? await fetch(row.url, { headers: range ? { range } : {} }).catch(() => null) : null;
+  if (!file?.body || !(file.ok || file.status === 416)) return void res.status(404).json({ error: 'Image not found' });
+  for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified']) {
+    const value = file.headers.get(name);
+    if (value) res.set(name, value);
+  }
+  res.status(file.status).set({ 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  await pipeline(Readable.fromWeb(file.body as any), res).catch(() => res.destroy());
+}
 
 // Get image by ID and redirect to URL
 export async function getImage(req: Request, res: Response): Promise<Response | void> {
@@ -30,6 +48,8 @@ export async function getImage(req: Request, res: Response): Promise<Response | 
         .type((image.metadata as any)?.contentType || 'application/octet-stream')
         .sendFile(file, { dotfiles: 'allow' });
     }
+
+    if (image.url === fileUri(imageId)) return await sendStored(imageId, req, res);
 
     // If it's a data URL, serve it directly
     if (image.url.startsWith('data:')) {

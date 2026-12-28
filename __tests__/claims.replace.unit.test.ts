@@ -152,11 +152,9 @@ describe('replace media carry-forward is per kind', () => {
     const tx = {
       edge: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       claim: { delete: jest.fn().mockResolvedValue({ id: 7 }), create: jest.fn().mockResolvedValue({ id: 8 }) },
-      image: {
-        findMany: jest.fn().mockResolvedValue([PHOTO, VIDEO]),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
+      image: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
+    (prisma.image.findMany as jest.Mock).mockResolvedValue([PHOTO, VIDEO]);
     (prisma.$transaction as jest.Mock).mockImplementation((fn: any) => fn(tx));
     (prisma.image.create as jest.Mock).mockResolvedValue({ id: 13 });
     const { res } = mockRes();

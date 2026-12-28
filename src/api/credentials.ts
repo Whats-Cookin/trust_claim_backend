@@ -86,16 +86,6 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
     // Determine canonical URI (use credential's own ID if it has one)
     const credentialUri = actualCredential.id || `urn:credential:${generateCredentialHash(actualCredential)}`;
     
-    // Check if credential already exists
-    const existing = await prisma.credential.findFirst({
-      where: {
-        OR: [
-          { id: credentialUri },
-          { canonicalUri: credentialUri }
-        ]
-      }
-    });
-    
     // Replacing removes someone's credential, so it is allowed only for credentials
     // this account submitted.
     const submittedByCaller = async (credentialId: string): Promise<boolean> => {
@@ -105,6 +95,11 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
       return rows.length === 1 && String(rows[0].user_id) === String(req.user?.id);
     };
 
+    // Check if credential already exists. A withheld one is there for the account that submitted it.
+    const sameUri = { where: { OR: [{ id: credentialUri }, { canonicalUri: credentialUri }] } };
+    const saved = await inside.credential.findFirst(sameUri);
+    const existing = saved && (await submittedByCaller(saved.id)) ? saved : await prisma.credential.findFirst(sameUri);
+
     // Check for existing credential by subject FIRST (for talent app - one credential per person)
     // This needs to happen before the existing check since the credential ID might be different
     if (replaceBySubject === true && actualCredential.credentialSubject?.id) {
@@ -112,13 +107,13 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
       console.log(`ReplaceBySubject flag set - checking for existing credentials for subject ${subjectId}`);
 
       // Find credentials with matching credentialSubject.id
-      const existingBySubject = await inside.credential.findMany({
-        where: { credentialSubject: { path: ['id'], equals: subjectId } },
-        select: { id: true }
-      });
-
-      for (const cred of existingBySubject) {
-        if (!(await submittedByCaller(cred.id))) {
+      const bySubject = { where: { credentialSubject: { path: ['id'], equals: subjectId } }, select: { id: true } };
+      const [all, shown] = await Promise.all([inside.credential.findMany(bySubject), prisma.credential.findMany(bySubject)]);
+      const existingBySubject: { id: string }[] = [];
+      for (const cred of all) {
+        if (await submittedByCaller(cred.id)) existingBySubject.push(cred);
+        // One that is withheld stays, and stays unsaid.
+        else if (shown.some((c) => c.id === cred.id)) {
           return res.status(403).json({ error: 'A credential for this subject was submitted by another account', code: 'REPLACE_FORBIDDEN' });
         }
       }
@@ -139,7 +134,7 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
     }
 
     // Now check if credential still exists (it may have been deleted by replaceBySubject above)
-    const stillExists = existing ? await prisma.credential.findUnique({ where: { id: existing.id } }) : null;
+    const stillExists = existing ? await inside.credential.findUnique({ where: { id: existing.id } }) : null;
 
     if (stillExists) {
       if (replace === true && !(await submittedByCaller(stillExists.id))) {

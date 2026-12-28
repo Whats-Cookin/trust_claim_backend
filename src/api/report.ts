@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 import { heldClaimIds, shownEdges } from '../lib/claimHolds';
 import { isPhotoOrVideo } from '../lib/media';
 
@@ -67,18 +67,22 @@ export async function getClaimReport(req: Request, res: Response): Promise<Respo
       return res.status(404).json({ error: 'Claim not found' });
     }
     
-    // Look up claim node — try AT-URI (claimAddress) first, then fall back to legacy URL format
+    // Look up claim node — try AT-URI (claimAddress) first, then fall back to legacy URL format.
+    // A claim that names a private node doesn't say that address; its node still has it.
     let claimNode = null;
-    if (claim.claimAddress && claim.claimAddress.startsWith('at://')) {
-      claimNode = await prisma.node.findFirst({
-        where: { nodeUri: claim.claimAddress, entType: 'CLAIM' }
+    const record = claim.claimAddress ?? (await inside.claim.findUnique({ where: { id: claimIdNum }, select: { claimAddress: true } }))?.claimAddress;
+    if (record?.startsWith('at://')) {
+      claimNode = await inside.node.findFirst({
+        where: { nodeUri: record, entType: 'CLAIM' },
+        select: { id: true }
       });
     }
     if (!claimNode) {
       const baseUrl = process.env.FRONTEND_URL || process.env.BASE_URL || 'https://live.linkedtrust.us';
       const claimNodeUri = `${baseUrl}/claims/${claimIdNum}`;
       claimNode = await prisma.node.findFirst({
-        where: { nodeUri: claimNodeUri, entType: 'CLAIM' }
+        where: { nodeUri: claimNodeUri, entType: 'CLAIM' },
+        select: { id: true }
       });
     }
 
@@ -284,7 +288,7 @@ export async function submitValidation(req: Request, res: Response): Promise<Res
     }
     
     // The claim's own node, by whichever address the graph has for it
-    const claimNode = await prisma.node.findFirst({
+    const claimNode = await inside.node.findFirst({
       where: { claimId: parseInt(claimId), entType: 'CLAIM' }
     });
 
@@ -311,7 +315,7 @@ export async function submitValidation(req: Request, res: Response): Promise<Res
     const { PipelineTrigger } = await import('../services/pipelineTrigger');
     PipelineTrigger.processClaim(validation.id).catch(console.error);
     
-    res.json({ validation });
+    res.json({ validation: await prisma.claim.findUnique({ where: { id: validation.id } }) });
   } catch (error) {
     console.error('Error submitting validation:', error);
     res.status(500).json({ error: 'Failed to submit validation' });

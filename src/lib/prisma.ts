@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { shown } from './shown';
+import { shown, withheldNodes } from './shown';
 
 // Singleton pattern for Prisma client
 const globalForPrisma = global as unknown as { prisma: PrismaClient };
@@ -19,6 +19,12 @@ export const prisma = shown(everything);
  * node it is about even when that node is private.
  */
 export const inside = shown(everything, { ends: true });
+
+/** Whether any of these is an address of a private node, however it is written. */
+export async function anyWithheld(uris: string[]): Promise<boolean> {
+  const withheld = await withheldNodes(everything);
+  return uris.some((uri) => withheld.hides(uri));
+}
 
 /** Everyone's view, and these private claims in full. For lib/exposure.ts, which asks who is reading. */
 export const opened = (claimIds: number[]): PrismaClient => shown(everything, { opened: claimIds });

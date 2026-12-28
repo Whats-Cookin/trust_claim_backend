@@ -9,7 +9,7 @@ const db: any = {
 };
 jest.mock('../src/lib/prisma', () => {
   const prisma = new Proxy({}, { get: (_, name) => db[name] });
-  return { prisma, inside: prisma, opened: () => prisma };
+  return { prisma, inside: prisma, opened: () => prisma, anyWithheld: async () => false };
 });
 jest.mock('../src/lib/oidc', () => ({ resolveTrustSignal: jest.fn(async () => null) }));
 jest.mock('../src/lib/userIdentity', () => ({ userIssuerAliases: jest.fn(async (id: number) => [`user:${id}`]) }));

@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 import { signWitnessedClaim } from '../lib/claimSigning';
 import { EntityDetector } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
@@ -30,7 +30,8 @@ export async function getOffer(req: Request, res: Response): Promise<Response | 
       return res.status(410).json({ error: 'Offer expired' });
     }
 
-    const credential = await prisma.credential.findUnique({ where: { id: offer.credentialId } });
+    // Whoever holds the token is the one it is for, so it is all there when their node is private.
+    const credential = await inside.credential.findUnique({ where: { id: offer.credentialId } });
     if (!credential) {
       return res.status(404).json({ error: 'Credential not found for offer' });
     }
@@ -84,7 +85,7 @@ export async function claimOffer(req: Request, res: Response): Promise<Response 
       return res.status(400).json({ error: 'subjectUri is required for this offer' });
     }
 
-    const credential = await prisma.credential.findUnique({ where: { id: offer.credentialId } });
+    const credential = await inside.credential.findUnique({ where: { id: offer.credentialId } });
     if (!credential) {
       return res.status(404).json({ error: 'Credential not found for offer' });
     }

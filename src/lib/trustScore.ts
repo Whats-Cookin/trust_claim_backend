@@ -11,8 +11,9 @@
 
 import { isBlocked } from './blockedUsers';
 // Private claims count for nothing here, and a person whose node is private keeps their score.
-import { inside as prisma } from './prisma';
+import { anyWithheld, inside as prisma } from './prisma';
 import { resolveTrustSignal } from './oidc';
+import { GREY_NAME } from './shown';
 import { userIssuerAliases } from './userIdentity';
 import { findLinkedSubjects } from '../api/identity';
 
@@ -132,7 +133,9 @@ export async function trustScore(userId: number): Promise<TrustScore> {
     counted.add(endorser);
     if (sum(await baseEvidence(endorser)) < writeThreshold(endorser)) continue;
     endorsementPoints += ENDORSEMENT_POINTS;
-    evidence.push({ kind: 'endorsement', points: ENDORSEMENT_POINTS, detail: `endorsed by ${c.issuerId}` });
+    // The person endorsed reads this, and an endorser whose node is private is private to them too.
+    const by = (await anyWithheld([c.issuerId!])) ? GREY_NAME : c.issuerId;
+    evidence.push({ kind: 'endorsement', points: ENDORSEMENT_POINTS, detail: `endorsed by ${by}` });
   }
 
   const score = Math.min(100, sum(evidence));

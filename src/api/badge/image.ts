@@ -205,7 +205,7 @@ export async function getBadgeImage(req: Request, res: Response): Promise<void> 
     }
 
     // A claim its signer corrected has the same id and a later date.
-    const cachePath = path.join(CACHE_DIR, `${claimId}-${claim.createdAt.getTime()}${endInWords(claim.sourceURI ?? '') === GREY_NAME ? '-private' : ''}.png`);
+    const cachePath = path.join(CACHE_DIR, `${claimId}-${claim.createdAt.getTime()}${[claim.subject, claim.object, claim.sourceURI].some((end) => endInWords(end ?? '') === GREY_NAME) ? '-greyed' : ''}.png`);
     if (fs.existsSync(cachePath)) {
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');

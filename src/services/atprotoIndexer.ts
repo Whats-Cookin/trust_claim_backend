@@ -16,7 +16,7 @@
  *   ATPROTO_JETSTREAM_URL  — Jetstream endpoint (default: wss://jetstream2.us-west.bsky.network/subscribe)
  */
 
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 
 
 const COLLECTION = 'com.linkedclaims.claim';
@@ -68,7 +68,7 @@ async function importRecord(did: string, rkey: string, cid: string, record: any)
   const atUri = `at://${did}/${COLLECTION}/${rkey}`;
 
   // Check if we already have this claim (by claimAddress)
-  const existing = await prisma.claim.findFirst({
+  const existing = await inside.claim.findFirst({
     where: { claimAddress: atUri }
   });
   if (existing) return; // Already indexed

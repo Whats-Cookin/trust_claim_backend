@@ -2,6 +2,7 @@
 // Everything here is read from the saved claims. Nothing says more than they do.
 
 import type { Claim } from '@prisma/client';
+import { passFor } from './exposure';
 import { inside, prisma } from './prisma';
 import type { Crop } from '../views';
 import { isSharedMail } from './emailCodes';
@@ -117,15 +118,16 @@ async function factsAbout(link: string | null): Promise<Piece['facts']> {
   return rows.flatMap((c) => (c.statement && isWeb(c.sourceURI) ? { words: c.statement, page: c.sourceURI, record: claimUri(c.id), read: day(c.createdAt) } : []));
 }
 
-export async function loadPiece(id: number): Promise<Piece | null> {
+/** `db`: whose view of it (lib/exposure.ts). */
+export async function loadPiece(id: number, db = prisma): Promise<Piece | null> {
   const [claim, answer] = await Promise.all([
-    prisma.claim.findUnique({ where: { id }, include: { edges: { include: { endNode: true } } } }),
+    db.claim.findUnique({ where: { id }, include: { edges: { include: { endNode: true } } } }),
     prisma.requestAnswer.findUnique({ where: { claimId: id }, include: { request: true } }),
   ]);
   if (!claim || answer?.addsTo) return null;
   const [allAdded, media] = await Promise.all([
-    answer ? additionsTo(id) : [],
-    prisma.image.findMany({ where: { claimId: id }, orderBy: { id: 'desc' } }),
+    answer ? additionsTo(id, db) : [],
+    db.image.findMany({ where: { claimId: id }, orderBy: { id: 'desc' } }),
   ]);
   // What its own signer added, and what others said about it.
   const added = allAdded.filter((c) => c.claim !== VOUCH);
@@ -168,7 +170,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
         }
       : null,
     photo: photo ? `/api/images/${photo.id}` : null,
-    letter: letter ? await letterOf(id, letter) : null,
+    letter: letter ? await letterOf(id, letter, db === prisma ? null : await passFor(letter)) : null,
     unsigned: await isUnsigned(id),
     vouches: vouches.map((c) => ({ id: c.id, name: c.author ?? '', words: c.statement ?? '', when: day(c.effectiveDate ?? c.createdAt), record: claimUri(c.id), signedInWith: witnessedSignIn(c) })),
     facts: letter ? await factsAbout(givenLink ?? source) : [],

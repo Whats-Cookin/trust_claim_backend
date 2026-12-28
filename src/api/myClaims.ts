@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { filePass, ownPrivateClaims } from '../lib/exposure';
-import { prisma } from '../lib/prisma';
+import { inside } from '../lib/prisma';
 import { isClosed } from '../lib/shown';
 import { userIssuerAliases } from '../lib/userIdentity';
 import { AuthRequest } from '../lib/auth';
@@ -14,7 +14,8 @@ export async function getMyClaims(req: AuthRequest, res: Response): Promise<Resp
     const issuers = await userIssuerAliases(Number(req.user.id));
 
     const take = Math.min(Number(req.query.limit) || 50, 200);
-    const shown = await prisma.claim.findMany({
+    // Their own, so with their own address in it when their node is private.
+    const shown = await inside.claim.findMany({
       where: { issuerId: { in: issuers } },
       orderBy: { id: 'desc' },
       take

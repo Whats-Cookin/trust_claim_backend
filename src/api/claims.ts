@@ -11,7 +11,7 @@ import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
-import { askedExposure, databaseFor, filePass, isPrivate, privateClaimId } from '../lib/exposure';
+import { askedExposure, databaseFor, filePass, isPrivate, passFor, privateClaimId } from '../lib/exposure';
 import { keepClosed } from '../lib/closedFiles';
 import { isClosed } from '../lib/shown';
 import { attachVideo, isDrawnName, isLetter, isOwnMediaUrl, isPhotoOrVideo } from '../lib/media';
@@ -88,9 +88,11 @@ function drawnNameOf(media: Image[]): { drawnName?: { url: string; digestMultiba
   return drawn ? { drawnName: { url: isClosed(drawn.url) ? closedAddress(drawn) : drawn.url, digestMultibase: drawn.digestMultibase, effectiveDate: drawn.effectiveDate } } : {};
 }
 /** The newest letter among a claim's evidence: the file, and the hash to check it against. */
-function letterOn(media: Image[]): { document?: { url: string; contentType: string; digestMultibase: string | null; effectiveDate: Date } } {
+async function letterOn(media: Image[]): Promise<{ document?: { url: string; contentType: string; digestMultibase: string | null; effectiveDate: Date } }> {
   const row = media.filter(isLetter).sort((a, b) => a.id - b.id).pop();
-  return row ? { document: { url: `${getBaseUrl()}/api/claims/${row.claimId}/letter.pdf${isClosed(row.url) ? `?${filePass(row.claimId)}` : ''}`, contentType: 'application/pdf', digestMultibase: row.digestMultibase, effectiveDate: row.effectiveDate } } : {};
+  if (!row) return {};
+  const pass = await passFor(row);
+  return { document: { url: `${getBaseUrl()}/api/claims/${row.claimId}/letter.pdf${pass ? `?${pass}` : ''}`, contentType: 'application/pdf', digestMultibase: row.digestMultibase, effectiveDate: row.effectiveDate } };
 }
 function validateImageData(imageData: any, index: number): { isValid: boolean; error?: string; details?: any } {
   console.log(`Validating image ${index}:`, {
@@ -862,8 +864,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // key is unique, so this is unambiguous. Without replace -> 409.
     // What a signer adds can differ in its object alone; prepareAddition looks for repeats.
     // Two letters can differ in their file alone.
+    // The one that is there says what this one does, so it is named whatever it is about.
     if (!replaceTarget && !answering?.addsTo && !answering?.evidence) {
-      const exactDuplicate = await prisma.claim.findFirst({
+      const exactDuplicate = await inside.claim.findFirst({
         where: {
           subject: claimData.subject,
           issuerId: claimData.issuerId,
@@ -1002,7 +1005,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           // unless it brought a videoUrl. Partitioned in JS rather than by a
           // JSON-path filter so rows with absent/odd metadata behave predictably
           // (anything not marked type 'video' counts as a photo).
-          const oldMedia = await (filesOf ?? tx).image.findMany({
+          const oldMedia = await (filesOf ?? inside).image.findMany({
             where: { claimId: carryMediaFromClaimId },
             select: { id: true, metadata: true }
           });
@@ -1032,7 +1035,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           ? await prisma.requestAnswer.findFirst({ where: { signerKeyHash: answering!.signerKeyHash, addsTo: null } })
           : null;
         if (saved) return res.status(200).json({ success: true, claim: { id: saved.claimId } });
-        const dup = await prisma.claim.findFirst({
+        const dup = await inside.claim.findFirst({
           where: {
             subject: claimData.subject,
             issuerId: claimData.issuerId,
@@ -1298,8 +1301,7 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
       return res.status(400).json({ success: false, error: 'Invalid claim id' });
     }
 
-    const asked = { where: { id }, select: { id: true, issuerId: true } };
-    const claim = (await prisma.claim.findUnique(asked)) ?? (await (await databaseFor(req, id)).claim.findUnique(asked));
+    const claim = await (await databaseFor(req, id)).claim.findUnique({ where: { id }, select: { id: true, issuerId: true } });
     if (!claim) {
       return res.status(404).json({ success: false, error: 'Claim not found' });
     }
@@ -1405,7 +1407,7 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
       claim,
       images: images.filter(isPhotoOrVideo).map(formatMediaRecord),
       ...drawnNameOf(images),
-      ...letterOn(images)
+      ...(await letterOn(images))
     };
 
     console.log('=== Response being sent ===');

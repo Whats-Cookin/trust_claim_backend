@@ -8,6 +8,7 @@ import path from 'path';
 import { promisify } from 'util';
 import sharp from 'sharp';
 import type { Image } from '@prisma/client';
+import { filesUri } from './addresses';
 import { closedFile, keepClosed, readClosed } from './closedFiles';
 import { prisma } from './prisma';
 import { isClosed } from './shown';
@@ -29,9 +30,9 @@ const under = (url: string, base: string | undefined) => {
 // arbitrary hosts, and /api/images/:id redirect to them.
 export const isOwnMediaUrl = (url: string): boolean => under(url, process.env.LT_STORAGE_CDN_URL);
 
-/** Our storage, plus storage this server may read but not write (LT_MEDIA_READ_URLS: a copy of the data keeps its old addresses). */
-const isReadableMediaUrl = (url: string): boolean =>
-  isOwnMediaUrl(url) || (process.env.LT_MEDIA_READ_URLS || '').split(',').some((base) => under(url, base));
+/** Our storage, files this server gives by number, and storage it may read but not write (LT_MEDIA_READ_URLS: a copy of the data keeps its old addresses). */
+export const isReadableMediaUrl = (url: string): boolean =>
+  isOwnMediaUrl(url) || under(url, filesUri()) || (process.env.LT_MEDIA_READ_URLS || '').split(',').some((base) => under(url, base));
 
 export const isVideo = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'video';
 /** The signer's name in their own hand. Not a photo: a list of photos and videos leaves it out. */

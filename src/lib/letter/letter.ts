@@ -123,10 +123,11 @@ export function letterOn(media: Image[]): LetterMeta | null {
   return row ? (row.metadata as unknown as LetterMeta) : null;
 }
 
-/** A letter on a claim, as its page shows it. */
-export async function letterOf(claimId: number, row: Image): Promise<Letter> {
+/** A letter on a claim, as its page shows it. `pass`: for a reader whose files open by an address of their own. */
+export async function letterOf(claimId: number, row: Image, pass: string | null): Promise<Letter> {
   const { filename, signature, ink, sheet } = row.metadata as unknown as LetterMeta;
   const at = `/api/claims/${claimId}/letter`;
   const pages = sheet ? [] : await pagesOf(row.url);
-  return { pdf: `${at}.pdf?v=${row.id}`, filename, signature, ink, sheet, pages: pages.map((page, i) => ({ ...page, src: `${at}/${i + 1}.jpg?v=${row.id}` })) };
+  const query = `?v=${row.id}${pass ? `&${pass}` : ''}`;
+  return { pdf: `${at}.pdf${query}`, filename, signature, ink, sheet, pages: pages.map((page, i) => ({ ...page, src: `${at}/${i + 1}.jpg${query}` })) };
 }

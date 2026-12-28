@@ -152,7 +152,9 @@ describe('an answer its signer corrects', () => {
 describe('an asker who puts their name or link right', () => {
   const hash = keyHash('a'.repeat(32));
   const request = { id: 1, view: 'endorsement', subjectUri: 'https://example.org/adda', subjectName: 'Adda', ownerKeyHash: hash, expiresAt: null };
-  const change = async (key: string, count = 1) => {
+  const change = async (key: string, count = 1, privateAnswers: number[] = []) => {
+    db.requestAnswer.findMany = jest.fn(async () => privateAnswers.map((claimId) => ({ claimId })));
+    db.claim.findMany = jest.fn(async () => privateAnswers.map((id) => ({ id })));
     db.testimonialRequest.findUnique.mockResolvedValue(request);
     db.testimonialRequest.updateMany = jest.fn(async () => ({ count }));
     const res = reply();
@@ -162,12 +164,16 @@ describe('an asker who puts their name or link right', () => {
   it('keeps the link they sent', async () => {
     const res = await change('a'.repeat(32));
     expect(db.testimonialRequest.updateMany).toHaveBeenCalledWith({
-      where: { id: 1, answers: { none: {} } },
+      where: { id: 1, answers: { every: { claimId: { in: [] } } } },
       data: { subjectName: 'Ada', requesterName: 'Ada', subjectUri: 'https://www.linkedin.com/in/ada/' },
     });
     expect(res.json).toHaveBeenCalledWith({ name: 'Ada', link: 'https://www.linkedin.com/in/ada/' });
   });
-  it('is turned away once there is an answer, or without the key', async () => {
+  it('is not told of a private answer by being turned away', async () => {
+    await change('a'.repeat(32), 1, [500000001]);
+    expect(db.testimonialRequest.updateMany.mock.calls[0][0].where).toEqual({ id: 1, answers: { every: { claimId: { in: [500000001] } } } });
+  });
+  it('is turned away once there is a public answer, or without the key', async () => {
     expect((await change('a'.repeat(32), 0)).status).toHaveBeenCalledWith(409);
     expect((await change('b'.repeat(32))).status).toHaveBeenCalledWith(404);
   });
