@@ -17,7 +17,7 @@ export const testimonialNonprofit: RequestView = {
     steps: [
       { icon: 'user', text: 'Enter your name and website' },
       { icon: 'send', text: 'Send your link to someone who knows your work' },
-      { icon: 'comment', text: 'Their testimonial comes back to you' },
+      { icon: 'comment', text: 'Their testimonial shows up here' },
     ],
     name: 'Organization',
   },
