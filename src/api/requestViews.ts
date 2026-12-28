@@ -6,9 +6,11 @@
 // post shows its own title and picture, and the page opens with its data already in it.
 
 import { NextFunction, Request, Response } from 'express';
-import type { Image, TestimonialRequest } from '@prisma/client';
-import { prisma } from '../lib/prisma';
+import type { Exposure, Image, TestimonialRequest } from '@prisma/client';
+import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
+import { askedExposure, databaseFor, greyClaim, isPrivate } from '../lib/exposure';
+import { isClosed } from '../lib/shown';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
 import { documentOf, MAX_LETTER, RequestDocument, shown, ShownDocument } from '../lib/letter/documents';
@@ -150,6 +152,8 @@ export function renderPage(view: RequestView) {
     const shell = spaShell();
     if (!shell) return res.status(500).send('App is not built');
     const page = await pageFor(view, req.params.id);
+    // A private piece has its record page, which says that it is private.
+    if (page.page === 'gone' && isPieceId(req.params.id ?? '') && (await greyClaim(Number(req.params.id)))) return res.redirect(302, claimUri(Number(req.params.id)));
     const { title, description, url, image, index } = preview(page);
     const tags: [string, string][] = [
       ['og:type', 'website'], ['og:site_name', 'LinkedTrust'], ['og:title', title], ['og:description', description], ['og:url', url],
@@ -194,7 +198,7 @@ export function renderPost(view: RequestView) {
   return async (req: Request, res: Response): Promise<any> => {
     const page = await pageFor(view, req.params.id);
     if (page.page === 'gone') return res.status(404).json({ error: 'Not found' });
-    const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}:${page.name}` : `post:${page.piece.id}:${page.piece.version}`;
+    const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}:${page.name}` : `post:${page.piece.id}:${page.piece.version}:${page.piece.name}:${page.piece.on.name}`;
     const picture = await once(key, () =>
       page.page === 'ask' ? askPost(view, page.example)
         : page.page === 'request' ? requestPost(named(view.words.asked, page.name), view.words.effort, view.look)
@@ -207,7 +211,7 @@ export function renderPost(view: RequestView) {
 export async function getPicture(req: Request, res: Response): Promise<any> {
   const piece = isPieceId(req.params.id) ? await loadPiece(Number(req.params.id)) : null;
   if (!piece) return res.status(404).json({ error: 'Not found' });
-  const picture = await once(`picture:${piece.id}:${piece.version}`, () => piecePicture(piece, viewNamed(piece.view)?.look));
+  const picture = await once(`picture:${piece.id}:${piece.version}:${piece.name}:${piece.on.name}`, () => piecePicture(piece, viewNamed(piece.view)?.look));
   return res.type('png').set('Cache-Control', DAY).send(picture);
 }
 
@@ -282,10 +286,10 @@ function readAnswer(view: RequestView, sent: any, hasVideo: boolean, document: R
   };
 }
 /** The letter as a PDF, to be signed and saved with its claim. */
-async function letterFor(view: RequestView, request: TestimonialRequest, sent: any, said: { statement?: string; author: string }, claimId: number, media: Image[] = []) {
+async function letterFor(view: RequestView, request: TestimonialRequest, sent: any, said: { statement?: string; author: string }, claimId: number, closed: boolean, media: Image[] = []) {
   const now = new Date();
   const address = `${getBaseUrl()}/${view.route}/${claimId}`;
-  const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now, before: letterOn(media) });
+  const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now, before: letterOn(media), closed });
   // The date on the letter is the date on the claim.
   // The words of a PDF stay in the PDF. Its claim says which file it is, so two letters are two claims.
   const which = sent.file !== undefined ? { statement: `${named(view.words.asked, askerOf(request))}. PDF ${file.digestMultibase}` } : {};
@@ -305,6 +309,9 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   const { videoUrl, about } = req.body || {};
   const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
   if (!signerKeyHash) return res.status(400).json({ error: 'A key is required' });
+  const exposure = askedExposure(req.body);
+  if (!exposure) return res.status(400).json({ error: 'exposure is PUBLIC or PRIVATE' });
+  const hidden = exposure !== 'PUBLIC';
 
   // The same send, tried again after its reply was lost.
   const saved = await prisma.requestAnswer.findFirst({ where: { signerKeyHash, addsTo: null } });
@@ -314,16 +321,18 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   if (about !== undefined && about !== request.subjectUri) {
     return res.status(409).json({ changed: true, error: 'The link above has changed. Check it, then sign.' });
   }
-  const video = typeof videoUrl === 'string' && isOwnMediaUrl(videoUrl) ? videoUrl : null;
+  const video = isUpload(videoUrl, hidden) ? videoUrl : null;
+  if (hidden && videoUrl && !video) return res.status(400).json({ error: `Upload the video with exposure ${exposure}, like the claim it is for.` });
   const said = readAnswer(view, req.body, !!video, await documentOn(view, request));
   if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
 
   // Its author signs the letter that was put here for them: it stays where it is, and becomes theirs.
   const there = view.letter && req.body.file !== undefined ? await unsignedOn(request) : null;
-  const corrects = there && there.file === req.body.file && (await prisma.claim.findUnique({ where: { id: there.claimId } }));
-  const letter = view.letter ? await letterFor(view, request, req.body, said, corrects ? corrects.id : await nextClaimId()) : null;
+  const corrects = there && there.file === req.body.file && (await inside.claim.findUnique({ where: { id: there.claimId } }));
+  if (corrects && hidden) return res.status(409).json({ error: GONE_OUT });
+  const letter = view.letter ? await letterFor(view, request, req.body, said, corrects ? corrects.id : await nextClaimId(exposure), hidden) : null;
   const hold = corrects ? await holdOn(corrects.id) : await holdForAnswer(request);
-  req.answering = { requestId: request.id, signerKeyHash, hold, ...letter?.answering, ...(corrects ? { corrects, takesOver: true } : {}) };
+  req.answering = { requestId: request.id, signerKeyHash, hold, exposure, ...letter?.answering, ...(corrects ? { corrects, takesOver: true } : {}) };
   req.body = {
     subject: request.subjectUri,
     ...said,
@@ -356,7 +365,7 @@ export async function prepareUnsigned(req: AuthRequest, res: Response, next: Nex
   const date = req.body.date ? new Date(`${req.body.date}T00:00:00Z`) : null;
   if (date && (isNaN(date.getTime()) || date > new Date())) return res.status(400).json({ field: 'date', error: 'Choose the date on the letter' });
 
-  const letter = await letterFor(view, request, { file: document.digest, signedBefore: true }, { author: by }, await nextClaimId());
+  const letter = await letterFor(view, request, { file: document.digest, signedBefore: true }, { author: by }, await nextClaimId(), false);
   req.answering = { requestId: request.id, signerKeyHash: key, hold: await holdForAnswer(request), unsignedBy: by, ...letter.answering };
   req.body = {
     subject: request.subjectUri,
@@ -410,9 +419,13 @@ async function ownAnswer(req: Request) {
   const id = isPieceId(req.params.id) ? Number(req.params.id) : 0;
   const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
   const answer = id && signerKeyHash ? await prisma.requestAnswer.findFirst({ where: { claimId: id, addsTo: null, signerKeyHash } }) : null;
-  const claim = answer && (await prisma.claim.findUnique({ where: { id } }));
-  return claim ? { answer, claim } : null;
+  const db = answer && (await databaseFor(req, id));
+  const claim = db && (await db.claim.findUnique({ where: { id } }));
+  return claim ? { answer, claim, db, exposure: claim.exposure ?? ('PUBLIC' as Exposure) } : null;
 }
+/** A file of ours, uploaded for a claim of this kind. */
+const isUpload = (url: unknown, hidden: boolean): url is string => typeof url === 'string' && (hidden ? isClosed(url) : isOwnMediaUrl(url));
+const GONE_OUT = 'A public claim can’t be made private: it has already gone out.';
 const NOT_SIGNER = 'Only the person who signed this can add to it';
 
 /** Why a claim is held out of public listings, or null. */
@@ -429,10 +442,11 @@ async function holdOn(claimId: number): Promise<string | null> {
 export async function prepareCorrection(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
   const own = await ownAnswer(req);
   if (!own) return res.status(403).json({ error: 'Only the person who signed this can change it' });
-  const { answer, claim } = own;
+  const { answer, claim, db, exposure } = own;
+  if (!isPrivate(claim) && askedExposure(req.body) !== 'PUBLIC') return res.status(409).json({ error: GONE_OUT });
   const [request, media, hold, responses] = await Promise.all([
     prisma.testimonialRequest.findUnique({ where: { id: answer!.requestId } }),
-    prisma.image.findMany({ where: { claimId: claim.id } }),
+    db.image.findMany({ where: { claimId: claim.id } }),
     holdOn(claim.id),
     prisma.claim.count({ where: { subject: { in: addressesOf(claim) } } }),
   ]);
@@ -441,9 +455,9 @@ export async function prepareCorrection(req: AuthRequest, res: Response, next: N
   if (responses) return res.status(409).json({ error: 'Someone has responded to these words, so they can’t change.' });
   const said = readAnswer(view, req.body, media.some(isVideo), await documentOn(view, request));
   if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
-  const letter = view.letter ? await letterFor(view, request!, req.body, said, claim.id, media) : null;
+  const letter = view.letter ? await letterFor(view, request!, req.body, said, claim.id, isPrivate(claim), media) : null;
 
-  req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, corrects: claim, ...letter?.answering };
+  req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, exposure, corrects: claim, ...letter?.answering };
   req.body = {
     subject: claim.subject,
     sourceURI: claim.sourceURI ?? signerUri(claim.id),
@@ -485,20 +499,20 @@ export async function sendEmailCode(req: Request, res: Response): Promise<any> {
 export async function prepareAddition(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
   const own = await ownAnswer(req);
   if (!own) return res.status(403).json({ error: NOT_SIGNER });
-  const { answer, claim } = own;
+  const { answer, claim, db, exposure } = own;
   const { videoUrl, drawnName, link, signIn, email, code } = req.body || {};
   // The address stays out of everything after this line, the log included.
   req.body = {};
 
   if (videoUrl !== undefined) {
-    if (typeof videoUrl !== 'string' || !isOwnMediaUrl(videoUrl)) return res.status(400).json({ error: 'That video didn’t upload' });
+    if (!isUpload(videoUrl, isPrivate(claim))) return res.status(400).json({ error: 'That video didn’t upload' });
     await attachVideo(claim.id, videoUrl, '');
     return res.json({ success: true });
   }
   if (drawnName !== undefined) {
     const picture = await inkPicture(drawnName);
     if (!picture) return res.status(400).json({ error: 'Draw your name first' });
-    await attachDrawnName(claim.id, picture);
+    await attachDrawnName(claim.id, picture, isPrivate(claim));
     return res.json({ success: true });
   }
 
@@ -523,7 +537,7 @@ export async function prepareAddition(req: AuthRequest, res: Response, next: Nex
     says = { claim: 'SAME_AS', object, sourceURI: signer, author: claim.author ?? undefined };
   }
   // The same thing added twice is there once, and an answer takes one link and one email.
-  const added = await additionsTo(claim.id);
+  const added = await additionsTo(claim.id, db);
   if (added.some((c) => c.claim === says.claim && c.object === says.object)) return res.json({ success: true });
   if (!signIn && added.some((c) => c.claim === says.claim && c.howKnown === 'FIRST_HAND')) {
     return res.status(409).json({ error: email !== undefined ? 'An email is already on it' : 'A link is already on it' });
@@ -533,6 +547,7 @@ export async function prepareAddition(req: AuthRequest, res: Response, next: Nex
     requestId: answer!.requestId,
     signerKeyHash: answer!.signerKeyHash,
     addsTo: claim.id,
+    exposure,
     hold: (await holdOn(claim.id)) ? 'added-to-held-answer' : null,
     sawSignIn: !!signIn,
     sawEmailCode: email !== undefined,

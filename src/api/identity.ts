@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { userIdToUri } from '../lib/validators';
 import { userIssuerAliases } from '../lib/userIdentity';
@@ -78,7 +78,7 @@ const MAX_LINKED = 50;
  * All URIs linked to `uri` by identity-equivalent claims (SAME_AS, or RELATED_TO
  * with aspect relationship:same-as), both directions, bounded in depth and size.
  */
-export async function findLinkedSubjects(uri: string, strength: LinkStrength = 'attested'): Promise<Set<string>> {
+export async function findLinkedSubjects(uri: string, strength: LinkStrength = 'attested', db = prisma): Promise<Set<string>> {
   const linkedSubjects = new Set<string>([uri]);
   const visited = new Set<string>();
   let frontier = [uri];
@@ -91,8 +91,8 @@ export async function findLinkedSubjects(uri: string, strength: LinkStrength = '
       visited.add(currentUri);
 
       const [subjectClaims, objectClaims] = await Promise.all([
-        prisma.claim.findMany({ where: buildIdentityLinkWhereClause('subject', currentUri), select, take: MAX_LINKED }),
-        prisma.claim.findMany({ where: buildIdentityLinkWhereClause('object', currentUri), select, take: MAX_LINKED }),
+        db.claim.findMany({ where: buildIdentityLinkWhereClause('subject', currentUri), select, take: MAX_LINKED }),
+        db.claim.findMany({ where: buildIdentityLinkWhereClause('object', currentUri), select, take: MAX_LINKED }),
       ]);
 
       for (const c of subjectClaims) {
@@ -268,14 +268,14 @@ export async function checkIsMe(req: AuthRequest, res: Response): Promise<Respon
 
     // Find all subjects linked to the user's URI
     // Ownership needs proof: only links a verified sign-in produced count here.
-    const userSubjects = await findLinkedSubjects(userUri, 'verified');
+    const userSubjects = await findLinkedSubjects(userUri, 'verified', inside);
 
     // Also every other issuer form of this account (its DID, older URIs).
     const identities = new Set<string>(await userIssuerAliases(Number(userId)));
     if (userDid) identities.add(userDid);
     identities.delete(userUri);
     for (const id of identities) {
-      const linked = await findLinkedSubjects(id, 'verified');
+      const linked = await findLinkedSubjects(id, 'verified', inside);
       linked.forEach(s => userSubjects.add(s));
     }
 

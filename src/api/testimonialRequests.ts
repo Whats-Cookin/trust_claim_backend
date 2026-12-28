@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 import { getVerifiedClient } from '../lib/clientAuth';
 import { hashKey, makeKey, typedName } from '../lib/requests';
 import { webLink } from '../lib/webLink';
@@ -194,7 +194,7 @@ export async function markResponded(req: Request, res: Response): Promise<any> {
     // Holding the link lets you answer it; it must not let you pin someone
     // else's words to this invite. The claim has to be about what was asked
     // about, and it has to have just been written.
-    const claim = await prisma.claim.findUnique({
+    const claim = await inside.claim.findUnique({
       where: { id: claimId },
       select: { subject: true, createdAt: true }
     });

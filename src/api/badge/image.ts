@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import sharp from 'sharp';
 import { prisma } from '../../lib/prisma';
+import { endInWords, GREY_NAME } from '../../lib/shown';
 import { grabFrame } from '../../lib/media';
 
 const CACHE_DIR = path.join(process.cwd(), 'badge-cache');
@@ -98,7 +99,7 @@ async function generateBadgePng(claim: any, images: any[]): Promise<Buffer> {
   const sourceDisplay = claim.author
     ? truncate(claim.author, 40)
     : claim.sourceURI
-    ? friendlySource(claim.sourceURI)
+    ? friendlySource(endInWords(claim.sourceURI))
     : '';
 
   // Text Y positions
@@ -204,7 +205,7 @@ export async function getBadgeImage(req: Request, res: Response): Promise<void> 
     }
 
     // A claim its signer corrected has the same id and a later date.
-    const cachePath = path.join(CACHE_DIR, `${claimId}-${claim.createdAt.getTime()}.png`);
+    const cachePath = path.join(CACHE_DIR, `${claimId}-${claim.createdAt.getTime()}${endInWords(claim.sourceURI ?? '') === GREY_NAME ? '-private' : ''}.png`);
     if (fs.existsSync(cachePath)) {
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');

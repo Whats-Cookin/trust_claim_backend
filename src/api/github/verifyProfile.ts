@@ -1,6 +1,6 @@
 import { AuthRequest } from '../../lib/auth';
 import { Response } from 'express';
-import { prisma } from '../../lib/prisma';
+import { inside as prisma } from '../../lib/prisma';
 
 /**
  * Generate a random suffix for profile collisions

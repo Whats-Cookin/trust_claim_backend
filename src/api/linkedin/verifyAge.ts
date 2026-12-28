@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { prisma } from '../../lib/prisma';
+import { inside as prisma } from '../../lib/prisma';
 import { requireSecret } from '../../lib/secrets';
 
 /**

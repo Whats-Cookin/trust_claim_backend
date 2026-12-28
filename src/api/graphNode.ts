@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { heldClaimIds, shownEdges } from '../lib/claimHolds';
+import { claimAt, greyClaimNode, withPrivateClaims } from '../lib/exposure';
 import { boundedLimit, boundedPage } from '../lib/paging';
 import { signerUri } from '../lib/requests';
 
@@ -29,6 +30,11 @@ export async function getNodeById(req: Request, res: Response): Promise<Response
     const { nodeId } = req.params;
     const numericNodeId = parseInt(nodeId, 10);
     
+    // The place of a private claim, which has no node
+    if (claimAt(nodeId)) {
+      const grey = await greyClaimNode(claimAt(nodeId));
+      return grey ? res.json({ ...grey, isAttested: false }) : res.status(404).json({ error: 'Node not found' });
+    }
     if (isNaN(numericNodeId)) {
       return res.status(400).json({ error: 'Invalid node ID' });
     }
@@ -89,7 +95,7 @@ export async function getNodeById(req: Request, res: Response): Promise<Response
       }))
     };
 
-    return res.json(nodeWithFlag);
+    return res.json((await withPrivateClaims([nodeWithFlag], 20))[0]);
   } catch (error) {
     console.error('Error fetching node:', error);
     return res.status(500).json({ error: 'Failed to fetch node' });
@@ -103,6 +109,11 @@ export async function expandNode(req: Request, res: Response): Promise<Response 
     const { limit = 20 } = req.query;
     const numericNodeId = parseInt(nodeId, 10);
     
+    // The place of a private claim, which has no node
+    if (claimAt(nodeId)) {
+      const grey = await greyClaimNode(claimAt(nodeId));
+      return grey ? res.json({ ...grey, isAttested: false }) : res.status(404).json({ error: 'Node not found' });
+    }
     if (isNaN(numericNodeId)) {
       return res.status(400).json({ error: 'Invalid node ID' });
     }
@@ -163,7 +174,7 @@ export async function expandNode(req: Request, res: Response): Promise<Response 
       }))
     };
 
-    return res.json(nodeWithFlag);
+    return res.json((await withPrivateClaims([nodeWithFlag], boundedLimit(limit)))[0]);
   } catch (error) {
     console.error('Error expanding node:', error);
     return res.status(500).json({ error: 'Failed to expand node' });

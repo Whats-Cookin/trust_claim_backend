@@ -77,8 +77,8 @@ export function letterProblem(sent: any, document: RequestDocument | null): Wron
  * Makes the PDF, saves it, and says what goes on the claim as evidence. The claim's id is taken
  * first, because the code on the letter opens the claim's page.
  */
-export async function makeLetter(sent: any, said: Said, about: { address: string; subject: string; documentUrl: string | null; now: Date; before: LetterMeta | null }): Promise<Evidence> {
-  const { address, subject, documentUrl, now, before } = about;
+export async function makeLetter(sent: any, said: Said, about: { address: string; subject: string; documentUrl: string | null; now: Date; before: LetterMeta | null; closed: boolean }): Promise<Evidence> {
+  const { address, subject, documentUrl, now, before, closed } = about;
   const when = day(now);
   const inkData = (await kept(sent.ink, before?.ink)) ?? (await inkPicture(sent.ink));
   const marks = { address, qr: qrSvg(address), ink: inkData };
@@ -106,16 +106,16 @@ export async function makeLetter(sent: any, said: Said, about: { address: string
       logoData,
       marks
     );
-    sheet = { ...box, heading, logo: await part(logoData, 'logo.png') };
+    sheet = { ...box, heading, logo: await part(logoData, 'logo.png', closed) };
   }
-  const { url, digest } = await store(pdf, 'letters/signed', filename, 'application/pdf');
-  pagesOf(url, pdf).catch(console.error); // ready by the time someone looks
-  const ink = signature === 'drawn' ? await part(inkData, 'name.png') : null;
+  const { url, digest } = await store(pdf, 'letters/signed', filename, 'application/pdf', closed);
+  if (!closed) pagesOf(url, pdf).catch(console.error); // ready by the time someone looks
+  const ink = signature === 'drawn' ? await part(inkData, 'name.png', closed) : null;
   const metadata: LetterMeta = { type: 'letter', contentType: 'application/pdf', filename, signature, ink, sheet, ...(sent.file !== undefined && { original: sent.file }) };
   return { url, digestMultibase: digest, metadata: metadata as unknown as Prisma.InputJsonValue, effectiveDate: now, owner: '', signature: digest };
 }
 
-const part = async (picture: Buffer | null, name: string): Promise<string | null> => (picture ? (await store(picture, 'letters/parts', name, 'image/png')).url : null);
+const part = async (picture: Buffer | null, name: string, closed: boolean): Promise<string | null> => (picture ? (await store(picture, 'letters/parts', name, 'image/png', closed)).url : null);
 
 /** What is kept with the newest letter among a claim's evidence. */
 export function letterOn(media: Image[]): LetterMeta | null {

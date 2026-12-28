@@ -10,7 +10,8 @@
 // arbitrary claims.
 
 import { isBlocked } from './blockedUsers';
-import { prisma } from './prisma';
+// Private claims count for nothing here, and a person whose node is private keeps their score.
+import { inside as prisma } from './prisma';
 import { resolveTrustSignal } from './oidc';
 import { userIssuerAliases } from './userIdentity';
 import { findLinkedSubjects } from '../api/identity';
@@ -114,7 +115,7 @@ export async function trustScore(userId: number): Promise<TrustScore> {
   // from endorsers whose own evidence clears the threshold.
   const aliases = await userIssuerAliases(userId);
   const subjects = new Set<string>(aliases);
-  for (const a of aliases) (await findLinkedSubjects(a, 'verified')).forEach((s) => subjects.add(s));
+  for (const a of aliases) (await findLinkedSubjects(a, 'verified', prisma)).forEach((s) => subjects.add(s));
   const received = await prisma.claim.findMany({
     where: { subject: { in: Array.from(subjects) }, claim: { in: ENDORSEMENT_CLAIMS }, issuerId: { not: null } },
     select: { issuerId: true, claim: true, stars: true },

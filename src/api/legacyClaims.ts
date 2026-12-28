@@ -1,6 +1,7 @@
 import { Request, Response, RequestHandler } from 'express';
 import { prisma } from '../lib/prisma';
 import { heldClaimIds } from '../lib/claimHolds';
+import { databaseFor } from '../lib/exposure';
 import { AuthRequest } from '../lib/auth';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 import multer from 'multer';
@@ -119,7 +120,7 @@ export async function getClaimV3(req: Request, res: Response): Promise<Response 
   try {
     const { id } = req.params;
     
-    const claim = await prisma.claim.findUnique({
+    const claim = await (await databaseFor(req, parseInt(id))).claim.findUnique({
       where: { id: parseInt(id) }
     });
     

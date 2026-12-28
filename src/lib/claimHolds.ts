@@ -13,6 +13,3 @@ export async function heldClaimIds(): Promise<number[]> {
 export async function shownEdges(lookingAt?: number): Promise<{ claimId: { notIn: number[] } }> {
   return { claimId: { notIn: (await heldClaimIds()).filter((id) => id !== lookingAt) } };
 }
-
-/** SQL fragment for raw feed queries over "Claim" c. */
-export const NOT_HELD_SQL = 'AND NOT EXISTS (SELECT 1 FROM claim_holds h WHERE h.claim_id = c.id)';

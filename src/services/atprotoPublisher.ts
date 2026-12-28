@@ -18,10 +18,10 @@
  *   ATPROTO_SERVICE   — PDS URL (default: https://bsky.social)
  */
 
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
+import { isAllPublic } from '../lib/exposure';
 import { AtprotoOAuth } from './atprotoOAuth';
 
-const prisma = new PrismaClient();
 const COLLECTION = 'com.linkedclaims.claim';
 
 // Agent and session state — lazily initialized
@@ -161,6 +161,8 @@ export class AtprotoPublisher {
       if (claim.claimAddress && claim.claimAddress.startsWith('at://')) {
         return;
       }
+      // What goes out here can't be taken back, so nothing private does.
+      if (!(await isAllPublic(claim))) return;
 
       const record = mapClaimToRecord(claim);
       let result: any;

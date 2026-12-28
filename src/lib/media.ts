@@ -8,7 +8,9 @@ import path from 'path';
 import { promisify } from 'util';
 import sharp from 'sharp';
 import type { Image } from '@prisma/client';
+import { closedFile, keepClosed, readClosed } from './closedFiles';
 import { prisma } from './prisma';
+import { isClosed } from './shown';
 import { base58 } from './userIdentity';
 import { getBucketName, getCdnUrl, getS3Client } from '../api/video/upload';
 
@@ -44,6 +46,7 @@ export const digestMultibase = (sha256Hex: string): string => 'z' + base58(Buffe
 
 /** Digest of an uploaded file, as the upload measured it. */
 async function fileDigest(url: string): Promise<string | null> {
+  if (isClosed(url)) return digestMultibase(crypto.createHash('sha256').update(await readClosed(url)).digest('hex'));
   if (!url.startsWith(`${getCdnUrl()}/`)) return null;
   const head = await getS3Client()
     .headObject({ Bucket: getBucketName(), Key: url.slice(getCdnUrl().length + 1) })
@@ -52,8 +55,9 @@ async function fileDigest(url: string): Promise<string | null> {
   return hex ? digestMultibase(hex) : null;
 }
 
-/** Attach an uploaded video to a claim. */
+/** Attach an uploaded video to a claim. A closed one (lib/closedFiles.ts) goes on a private claim. */
 export async function attachVideo(claimId: number, videoUrl: string, owner: string): Promise<Image> {
+  if (isClosed(videoUrl) && !closedFile(videoUrl)) throw new Error('That video is not here');
   // Signature column of older rows: a hash of the URL.
   const signature = crypto.createHash('sha256').update(videoUrl).digest('base64');
   const digest = await fileDigest(videoUrl).catch((error) => {
@@ -72,7 +76,8 @@ export async function attachVideo(claimId: number, videoUrl: string, owner: stri
       signature,
     },
   });
-  videoStill(row).catch(console.error); // ready by the time someone looks
+  // Ready by the time someone looks. Pictures are only made of what everyone can see.
+  if (!isClosed(videoUrl)) videoStill(row).catch(console.error);
   return row;
 }
 
@@ -98,16 +103,18 @@ export async function inkPicture(path: unknown): Promise<Buffer | null> {
 }
 
 /** Attach the signer's drawn name to a claim. */
-export async function attachDrawnName(claimId: number, picture: Buffer): Promise<Image> {
+export async function attachDrawnName(claimId: number, picture: Buffer, closed: boolean): Promise<Image> {
   const sha256 = crypto.createHash('sha256').update(picture).digest();
   const key = `images/drawn-names/${claimId}_${crypto.randomBytes(8).toString('hex')}.png`;
-  await getS3Client()
-    .upload({ Bucket: getBucketName(), Key: key, Body: picture, ContentType: 'image/png', ACL: 'public-read', Metadata: { sha256: sha256.toString('hex') } })
-    .promise();
+  if (!closed) {
+    await getS3Client()
+      .upload({ Bucket: getBucketName(), Key: key, Body: picture, ContentType: 'image/png', ACL: 'public-read', Metadata: { sha256: sha256.toString('hex') } })
+      .promise();
+  }
   return prisma.image.create({
     data: {
       claimId,
-      url: `${getCdnUrl()}/${key}`,
+      url: closed ? await keepClosed(picture, 'png') : `${getCdnUrl()}/${key}`,
       digestMultibase: digestMultibase(sha256.toString('hex')),
       metadata: { type: 'drawn-name', contentType: 'image/png', filename: `drawn_name_${claimId}.png` },
       effectiveDate: new Date(),

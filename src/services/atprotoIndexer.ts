@@ -16,9 +16,8 @@
  *   ATPROTO_JETSTREAM_URL  — Jetstream endpoint (default: wss://jetstream2.us-west.bsky.network/subscribe)
  */
 
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 
-const prisma = new PrismaClient();
 
 const COLLECTION = 'com.linkedclaims.claim';
 const ATPROTO_PUBLIC_API = 'https://public.api.bsky.app';

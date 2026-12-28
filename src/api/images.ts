@@ -1,5 +1,8 @@
 import { Request, Response } from 'express';
+import { closedFile } from '../lib/closedFiles';
+import { databaseForFiles } from '../lib/exposure';
 import { prisma } from '../lib/prisma';
+import { isClosed } from '../lib/shown';
 
 // Get image by ID and redirect to URL
 export async function getImage(req: Request, res: Response): Promise<Response | void> {
@@ -11,7 +14,7 @@ export async function getImage(req: Request, res: Response): Promise<Response | 
       return res.status(400).json({ error: 'Invalid image ID' });
     }
     
-    const image = await prisma.image.findUnique({
+    const image = await databaseForFiles(req).image.findUnique({
       where: { id: imageId }
     });
     
@@ -19,6 +22,15 @@ export async function getImage(req: Request, res: Response): Promise<Response | 
       return res.status(404).json({ error: 'Image not found' });
     }
     
+    // A file of a private claim, for its signer
+    if (isClosed(image.url)) {
+      const file = closedFile(image.url);
+      if (!file) return res.status(404).json({ error: 'Image not found' });
+      return res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+        .type((image.metadata as any)?.contentType || 'application/octet-stream')
+        .sendFile(file, { dotfiles: 'allow' });
+    }
+
     // If it's a data URL, serve it directly
     if (image.url.startsWith('data:')) {
       // Only raster image types are served from our origin; never HTML or SVG.

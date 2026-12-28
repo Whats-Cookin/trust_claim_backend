@@ -6,8 +6,8 @@ process.env.LT_STORAGE_SECRET = 'test-secret';
 process.env.LT_STORAGE_BUCKET = 'test-bucket';
 
 // Mock prisma so no DB is touched.
-jest.mock('../src/lib/prisma', () => ({
-  prisma: {
+jest.mock('../src/lib/prisma', () => {
+  const prisma = {
     claim: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
@@ -19,8 +19,9 @@ jest.mock('../src/lib/prisma', () => ({
     oidcClient: { findUnique: jest.fn() },
     requestAnswer: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
-  },
-}));
+  };
+  return { prisma, inside: prisma, opened: () => prisma };
+});
 
 // Mock the heavy post-create side effects (not exercised by these early-return tests,
 // but mocked so nothing reaches the network).

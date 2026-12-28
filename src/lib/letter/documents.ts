@@ -4,7 +4,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getBucketName, getCdnUrl, getS3Client } from '../../api/video/upload';
+import { keepClosed, readClosed } from '../closedFiles';
 import { digestMultibase, isOwnMediaUrl } from '../media';
+import { isClosed } from '../shown';
 import { FileProblem } from './files';
 import * as jobs from './jobs';
 
@@ -70,9 +72,10 @@ function once<T>(key: string, work: () => Promise<T>): Promise<T> {
   return started;
 }
 
-/** Saves a file under an address nobody can guess. The last part of it is the file's name. */
-export async function store(file: Buffer, folder: string, name: string, contentType: string): Promise<{ url: string; digest: string }> {
+/** Saves a file under an address nobody can guess. The last part of it is the file's name. A closed one has no address on the web. */
+export async function store(file: Buffer, folder: string, name: string, contentType: string, closed = false): Promise<{ url: string; digest: string }> {
   const hash = sha256(file);
+  if (closed) return { url: await keepClosed(file, contentType === 'application/pdf' ? 'pdf' : 'png'), digest: digestMultibase(hash.toString('hex')) };
   const key = `${folder}/${crypto.randomBytes(16).toString('hex')}/${encodeURIComponent(name)}`;
   await getS3Client()
     .upload({ Bucket: getBucketName(), Key: key, Body: file, ContentType: contentType, ACL: 'public-read', Metadata: { sha256: hash.toString('hex') } })
@@ -81,6 +84,7 @@ export async function store(file: Buffer, folder: string, name: string, contentT
 }
 
 export async function fetchFile(url: string): Promise<Buffer> {
+  if (isClosed(url)) return readClosed(url);
   if (!isOwnMediaUrl(url)) throw new Error('Not a file of ours');
   const { Body } = await getS3Client().getObject({ Bucket: getBucketName(), Key: url.slice(getCdnUrl().length + 1) }).promise();
   return Body as Buffer;

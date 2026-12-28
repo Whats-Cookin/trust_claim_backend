@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { heldClaimIds, shownEdges } from '../lib/claimHolds';
+import { greyClaimNode, withPrivateClaims } from '../lib/exposure';
 
 /**
  * Helper function to check if CLAIM nodes are attested.
@@ -45,6 +46,12 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
           nodeIds.add(e.endNodeId);
         }
       });
+      // A private claim: greyed, between the public nodes it connects
+      const grey = nodeIds.size === 0 ? await greyClaimNode(claimId) : null;
+      if (grey && !grey.edgesFrom.length) {
+        return res.json({ nodes: [{ ...grey, isAttested: false }], count: 1 });
+      }
+      grey?.edgesFrom.forEach(e => nodeIds.add(e.endNodeId));
 
       if (nodeIds.size === 0) {
         return res.json({ nodes: [], count: 0 });
@@ -86,9 +93,10 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
       }));
 
       // Return simple format expected by frontend
+      const shownNodes = [...(grey ? [{ ...grey, isAttested: false }] : []), ...(await withPrivateClaims(nodesWithFlags, 50))];
       return res.json({
-        nodes: nodesWithFlags,
-        count: nodesWithFlags.length
+        nodes: shownNodes,
+        count: shownNodes.length
       });
     }
     
@@ -165,7 +173,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
     }));
 
     return res.json({
-      nodes: nodesWithFlags,
+      nodes: await withPrivateClaims(nodesWithFlags, 50),
       count: nodesWithFlags.length
     });
   } catch (error) {

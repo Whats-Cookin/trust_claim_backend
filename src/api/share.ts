@@ -1,9 +1,9 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
+import { endInWords } from '../lib/shown';
 import { Resvg } from '@resvg/resvg-js';
 import fs from 'fs';
 
-const prisma = new PrismaClient();
 
 // Load Lato font file paths for resvg rendering
 const FONT_DIR = '/usr/share/fonts/truetype/lato';
@@ -14,7 +14,7 @@ for (const name of ['Lato-Regular.ttf', 'Lato-Bold.ttf', 'Lato-Semibold.ttf']) {
 }
 
 // Cache generated images for 1 hour
-const imageCache = new Map<number, { png: Buffer; generatedAt: number }>();
+const imageCache = new Map<string, { png: Buffer; generatedAt: number }>();
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
 function escapeHtml(str: string): string {
@@ -120,8 +120,8 @@ async function getClaimData(claimId: number): Promise<ClaimData | null> {
     aspect: claim.aspect,
     issuerId: claim.issuerId,
     effectiveDate: claim.effectiveDate,
-    subjectName: subjectName || claim.subject,
-    issuerName: issuerName || claim.issuerId || 'Someone',
+    subjectName: subjectName || endInWords(claim.subject),
+    issuerName: issuerName || endInWords(claim.issuerId || 'Someone'),
     hasVideo,
   };
 }
@@ -217,17 +217,18 @@ export async function getOgImage(req: Request, res: Response): Promise<Response 
       return res.status(400).json({ error: 'Invalid claim ID' });
     }
 
-    // Check cache
-    const cached = imageCache.get(claimId);
+    const data = await getClaimData(claimId);
+    if (!data) {
+      return res.status(404).json({ error: 'Claim not found' });
+    }
+
+    // Check cache: one picture for what the claim says now
+    const cacheKey = JSON.stringify([claimId, data.subjectName, data.issuerName]);
+    const cached = imageCache.get(cacheKey);
     if (cached && Date.now() - cached.generatedAt < CACHE_TTL) {
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=3600');
       return res.send(cached.png);
-    }
-
-    const data = await getClaimData(claimId);
-    if (!data) {
-      return res.status(404).json({ error: 'Claim not found' });
     }
 
     const svg = buildOgImageSvg(data);
@@ -243,7 +244,7 @@ export async function getOgImage(req: Request, res: Response): Promise<Response 
     const pngBuffer = pngData.asPng();
 
     // Cache it
-    imageCache.set(claimId, { png: pngBuffer, generatedAt: Date.now() });
+    imageCache.set(cacheKey, { png: pngBuffer, generatedAt: Date.now() });
 
     // Clean old cache entries periodically
     if (imageCache.size > 100) {

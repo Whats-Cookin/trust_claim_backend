@@ -5,7 +5,7 @@
 // Only hashes are stored.
 
 import crypto from 'crypto';
-import type { Claim, Prisma, TestimonialRequest } from '@prisma/client';
+import type { Claim, Exposure, Prisma, TestimonialRequest } from '@prisma/client';
 import { trustScore } from './trustScore';
 import { getBaseUrl } from './validators';
 
@@ -39,6 +39,8 @@ export interface Answering {
   addsTo?: number;
   /** The signer's own answer as it was. This one is signed in its place and keeps its address. */
   corrects?: Pick<Claim, 'id' | 'issuerId' | 'proof'>;
+  /** How much of it everyone sees: as asked, or as the claim it corrects or adds to. */
+  exposure?: Exposure;
   /** The id taken for this answer, when something made before it needs its address. */
   claimId?: number;
   /** Files saved with the claim, whose hashes are signed with it. */

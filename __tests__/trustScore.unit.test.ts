@@ -7,7 +7,10 @@ const db: any = {
   claim: { findMany: jest.fn(async ({ where }: any) => (where.subject.in.includes('user:302') ? [{ issuerId: 'user:5', claim: 'ENDORSES' }] : where.subject.in.includes('user:303') ? [{ issuerId: 'user:301', claim: 'ENDORSES' }] : [])) },
   $queryRaw: jest.fn(async () => []),
 };
-jest.mock('../src/lib/prisma', () => ({ prisma: new Proxy({}, { get: (_, name) => db[name] }) }));
+jest.mock('../src/lib/prisma', () => {
+  const prisma = new Proxy({}, { get: (_, name) => db[name] });
+  return { prisma, inside: prisma, opened: () => prisma };
+});
 jest.mock('../src/lib/oidc', () => ({ resolveTrustSignal: jest.fn(async () => null) }));
 jest.mock('../src/lib/userIdentity', () => ({ userIssuerAliases: jest.fn(async (id: number) => [`user:${id}`]) }));
 jest.mock('../src/api/identity', () => ({ findLinkedSubjects: jest.fn(async () => []) }));

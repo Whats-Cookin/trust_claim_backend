@@ -12,7 +12,7 @@
 
 import * as jose from 'jose';
 import crypto from 'crypto';
-import { prisma } from './prisma';
+import { inside as prisma } from './prisma';
 import { prepareForSigning } from './sign-linked-claim';
 
 const ISSUER = process.env.BASE_URL || 'https://dev.linkedtrust.us';

@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
-import type { Claim, Image } from '@prisma/client';
-import { prisma } from '../lib/prisma';
+import type { Claim, Exposure, Image } from '@prisma/client';
+import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { EntityDetector, isPlaceholderName } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
@@ -11,6 +11,9 @@ import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
+import { askedExposure, databaseFor, filePass, isPrivate, privateClaimId } from '../lib/exposure';
+import { keepClosed } from '../lib/closedFiles';
+import { isClosed } from '../lib/shown';
 import { attachVideo, isDrawnName, isLetter, isOwnMediaUrl, isPhotoOrVideo } from '../lib/media';
 import { Answering, claimUri, holdForAnswer, KEY_HEADER, keyHash, signerUri } from '../lib/requests';
 import { getBaseUrl, isValidUri, userIdToUri } from '../lib/validators';
@@ -58,12 +61,14 @@ const IMAGE_EXT: Record<string, string> = {
  */
 function formatMediaRecord(img: any) {
   const isVideo = (img.metadata as any)?.type === 'video';
+  // Only its signer gets here with a file of a private claim.
+  const closed = isClosed(img.url);
   return {
     id: img.id,
     claimId: img.claimId,
     // Videos: return the stored CDN URL directly
     // Images: use the API endpoint which serves from database
-    url: isVideo ? img.url : `/api/images/${img.id}`,
+    url: closed ? closedAddress(img) : isVideo ? img.url : `/api/images/${img.id}`,
     type: isVideo ? 'video' : 'image',
     contentType: (img.metadata as any)?.contentType || (isVideo ? 'video/webm' : 'image/jpeg'),
     filename: (img.metadata as any)?.filename || `${isVideo ? 'video' : 'image'}_${img.id}`,
@@ -75,15 +80,17 @@ function formatMediaRecord(img: any) {
     signature: img.signature
   };
 }
+/** Where the signer of a private claim reads a file of it. */
+const closedAddress = (img: Pick<Image, 'id' | 'claimId'>) => `/api/images/${img.id}?${filePass(img.claimId)}`;
 /** The newest drawn name among a claim's evidence, beside its photos and videos. */
 function drawnNameOf(media: Image[]): { drawnName?: { url: string; digestMultibase: string | null; effectiveDate: Date } } {
   const drawn = media.filter(isDrawnName).sort((a, b) => a.id - b.id).pop();
-  return drawn ? { drawnName: { url: drawn.url, digestMultibase: drawn.digestMultibase, effectiveDate: drawn.effectiveDate } } : {};
+  return drawn ? { drawnName: { url: isClosed(drawn.url) ? closedAddress(drawn) : drawn.url, digestMultibase: drawn.digestMultibase, effectiveDate: drawn.effectiveDate } } : {};
 }
 /** The newest letter among a claim's evidence: the file, and the hash to check it against. */
 function letterOn(media: Image[]): { document?: { url: string; contentType: string; digestMultibase: string | null; effectiveDate: Date } } {
   const row = media.filter(isLetter).sort((a, b) => a.id - b.id).pop();
-  return row ? { document: { url: `${getBaseUrl()}/api/claims/${row.claimId}/letter.pdf`, contentType: 'application/pdf', digestMultibase: row.digestMultibase, effectiveDate: row.effectiveDate } } : {};
+  return row ? { document: { url: `${getBaseUrl()}/api/claims/${row.claimId}/letter.pdf${isClosed(row.url) ? `?${filePass(row.claimId)}` : ''}`, contentType: 'application/pdf', digestMultibase: row.digestMultibase, effectiveDate: row.effectiveDate } } : {};
 }
 function validateImageData(imageData: any, index: number): { isValid: boolean; error?: string; details?: any } {
   console.log(`Validating image ${index}:`, {
@@ -499,6 +506,14 @@ function redactSecrets(headers: Record<string, any>): Record<string, any> {
 
 // Simple claim creation
 export async function createClaim(req: AuthRequest, res: Response): Promise<Response | void> {
+  // How much of it everyone sees (lib/exposure.ts). What a signer adds to a claim, or puts right on it, is as the claim is.
+  const asked = req.answering?.exposure ?? askedExposure(req.body);
+  if (!asked) {
+    return res.status(400).json({ success: false, error: 'exposure is PUBLIC or PRIVATE' });
+  }
+  let exposure: Exposure = asked;
+  // The log says nothing of what is in a private claim.
+  const inLog = exposure === 'PUBLIC' ? console.log : () => undefined;
   console.log('=== POST /api/claims - Request received ===');
   console.log('Request headers:', JSON.stringify(redactSecrets(req.headers), null, 2));
   console.log('Request body summary:', {
@@ -511,7 +526,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
   });
   
   // Enhanced image logging
-  if (req.body?.images) {
+  if (req.body?.images && exposure === 'PUBLIC') {
     console.log('=== IMAGES PAYLOAD ANALYSIS ===');
     console.log('Images array length:', req.body.images.length);
     req.body.images.forEach((img: any, index: number) => {
@@ -541,8 +556,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     if (!validation.isValid) {
       console.error('=== VALIDATION ERRORS ===');
       console.error('Validation errors:', validation.errors);
-      console.error('Validation details:', JSON.stringify(validation.validationDetails, null, 2));
-      console.error('Request body structure:', JSON.stringify(req.body, (key, value) => {
+      inLog('Validation details:', JSON.stringify(validation.validationDetails, null, 2));
+      inLog('Request body structure:', JSON.stringify(req.body, (key, value) => {
         // Truncate base64 data for logging
         if (key === 'base64' && typeof value === 'string' && value.length > 100) {
           return value.substring(0, 100) + `... (truncated, total length: ${value.length})`;
@@ -647,6 +662,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       replace, // If true, delete existing duplicate and create new (claims are immutable)
       replaceClaimId, // Explicit id of the claim to delete+replace (preferred over `replace`)
       effectiveDate, // When the event being claimed actually occurred (client-supplied)
+      exposure: _exposure, // Read above
       ...otherFields // Capture any other fields for debugging
     } = req.body;
     
@@ -699,7 +715,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const answering = req.answering;
     // An answer its signer corrects keeps its id, and with it its address.
     const corrects = answering?.corrects ?? null;
-    const answerId = answering && !answering.addsTo ? corrects?.id ?? answering.claimId ?? (await nextClaimId()) : null;
+    const answerId = answering && !answering.addsTo ? corrects?.id ?? answering.claimId ?? (await nextClaimId(exposure)) : null;
     const anonymousSigner = answerId && !signedInId ? signerUri(answerId) : null;
 
     // Prepare claim data
@@ -731,7 +747,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       })()
     };
     
-    console.log('Prepared claim data:', JSON.stringify(claimData, null, 2));
+    inLog('Prepared claim data:', JSON.stringify(claimData, null, 2));
 
     // ---- Replace / duplicate handling ---------------------------------------
     // "Same signer" is enforced against the VERIFIED issuer ONLY — the logged-in
@@ -822,7 +838,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const hasNewVideo = typeof videoUrl === 'string' && videoUrl.trim().length > 0;
 
     // Determine the claim to replace (delete + recreate), if any.
-    let replaceTarget: { id: number; issuerId: string | null } | null = corrects;
+    let replaceTarget: { id: number; issuerId: string | null; exposure?: Exposure } | null = corrects;
 
     // Preferred path: client names the exact claim id to replace — no guessing.
     if (replaceClaimId !== undefined && replaceClaimId !== null && replaceClaimId !== '') {
@@ -830,9 +846,10 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       if (!Number.isInteger(targetId)) {
         return res.status(400).json({ success: false, error: 'replaceClaimId must be an integer' });
       }
-      const found = await prisma.claim.findUnique({
+      const theirs = await databaseFor(req, targetId);
+      const found = await theirs.claim.findUnique({
         where: { id: targetId },
-        select: { id: true, issuerId: true }
+        select: { id: true, issuerId: true, exposure: true }
       });
       if (!found) {
         return res.status(404).json({ success: false, error: 'replaceClaimId not found', code: 'REPLACE_TARGET_NOT_FOUND' });
@@ -898,6 +915,20 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // New media supersedes its OWN kind only; every other kind carries
       // forward. Media is NEVER deleted either way.
       if (!hasNewImages || !hasNewVideo) carryMediaFromClaimId = replaceTarget.id;
+      // A public claim is on other networks by now, so what takes its place is public too. A private one stays private.
+      if (isPrivate(replaceTarget)) {
+        exposure = replaceTarget.exposure!;
+      } else if (exposure !== 'PUBLIC') {
+        return res.status(409).json({ success: false, error: 'A public claim can’t be made private: it has already gone out.', code: 'ALREADY_PUBLIC' });
+      }
+    }
+
+    const hidden = exposure !== 'PUBLIC';
+    if (hidden && !claimData.issuerId && !answering) {
+      return res.status(400).json({ success: false, error: 'Only its signer can read a private claim, so it needs one: sign in first.', code: 'SIGNER_REQUIRED' });
+    }
+    if (hasNewVideo && isClosed(videoUrl.trim()) !== hidden) {
+      return res.status(400).json({ success: false, error: `Upload the video with exposure ${exposure}, like the claim it is for.`, code: 'VIDEO_EXPOSURE' });
     }
 
     // A verified wallet proof is kept as is; everything else is signed as witnessed.
@@ -913,6 +944,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             ...(answering?.unsignedBy ? { unsignedBy: answering.unsignedBy } : answering && claimData.author && { typedName: claimData.author }),
             ...(answering?.evidence && { evidence: answering.evidence.map((file) => file.digestMultibase!) }),
             ...(corrects?.proof && { corrects: JSON.parse(corrects.proof).created }),
+            ...(hidden && { exposure }),
           },
           answering?.sawEmailCode ? undefined : signedInId ?? undefined
         );
@@ -929,6 +961,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // never deleted — on carry they are re-pointed; otherwise left in place (unlinked).
     console.log('Creating claim in database...');
     let newClaim;
+    const claimId = answerId ?? (hidden ? await privateClaimId() : null);
+    const filesOf = hidden && carryMediaFromClaimId ? await databaseFor(req, carryMediaFromClaimId) : null;
     try {
       newClaim = await prisma.$transaction(async (tx) => {
         // Same address, same subject, same signer: a corrected claim keeps its place in the graph.
@@ -941,7 +975,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           console.log(`Deleted claim ${replaceTarget.id} (media preserved, never deleted)`);
         }
 
-        const created = await tx.claim.create({ data: { ...claimData, proof, ...(answerId && { id: answerId }) } });
+        const created = await tx.claim.create({ data: { ...claimData, proof, ...(claimId && { id: claimId }), ...(hidden && { exposure }) } });
         if (holdReason) {
           await tx.$executeRaw`
             INSERT INTO claim_holds (claim_id, reason, client_id) VALUES (${created.id}, ${holdReason}, ${verifiedClient?.clientId ?? null})
@@ -968,7 +1002,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           // unless it brought a videoUrl. Partitioned in JS rather than by a
           // JSON-path filter so rows with absent/odd metadata behave predictably
           // (anything not marked type 'video' counts as a photo).
-          const oldMedia = await tx.image.findMany({
+          const oldMedia = await (filesOf ?? tx).image.findMany({
             where: { claimId: carryMediaFromClaimId },
             select: { id: true, metadata: true }
           });
@@ -1028,7 +1062,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // Process images if provided - store directly in database
       for (let i = 0; i < images.length; i++) {
         const imageData = images[i];
-        console.log(`Processing image ${i + 1}/${images.length}:`, {
+        inLog(`Processing image ${i + 1}/${images.length}:`, {
           filename: imageData.filename,
           contentType: imageData.contentType,
           hasBase64: !!imageData.base64,
@@ -1077,7 +1111,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             const userSeg = (userIdUri || 'anonymous').replace(/[^a-zA-Z0-9]/g, '_');
             const key = `images/${userSeg}/${Date.now()}_${crypto.randomBytes(8).toString('hex')}.${ext}`;
             let imageUrl: string;
-            if (process.env.LT_STORAGE_KEY && process.env.LT_STORAGE_SECRET) {
+            if (hidden) {
+              imageUrl = await keepClosed(imageBuffer, ext);
+            } else if (process.env.LT_STORAGE_KEY && process.env.LT_STORAGE_SECRET) {
               try {
                 await getImageS3Client().upload({
                   Bucket: imageStorageBucket(),
@@ -1149,10 +1185,10 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     }
 
     // Process videoUrl if provided (uploaded separately via /api/video/upload)
-    if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0 && !isOwnMediaUrl(videoUrl.trim())) {
+    if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0 && !hidden && !isOwnMediaUrl(videoUrl.trim())) {
       console.warn('Ignoring video URL outside our storage:', videoUrl.slice(0, 200));
     } else if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0) {
-      console.log('Processing video URL:', videoUrl);
+      inLog('Processing video URL:', videoUrl);
       try {
         const videoRecord = await attachVideo(newClaim.id, videoUrl.trim(), userIdUri || '');
 
@@ -1175,8 +1211,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // that genuinely knows the subject's name sends subjectName.
     // A held answer names nothing but its own signer: anyone can type any name beside any link.
     const heldAnswer = !!answering && !!holdReason;
-    if (answering) await nameSigner(newClaim, !!corrects);
-    if (!heldAnswer) {
+    // Nothing below copies a private claim, or a name in it, to the graph or to another network.
+    if (answering && !hidden) await nameSigner(newClaim, !!corrects);
+    if (!heldAnswer && !hidden) {
       await EntityDetector.processClaimEntities(newClaim, {
         sourceName: name,
         subjectName: subjectName ?? null,
@@ -1184,18 +1221,18 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     }
 
 // Still fine to run the heavy pipeline in background
-     if (!holdReason) {
+     if (!holdReason && !hidden) {
        PipelineTrigger.processClaim(newClaim.id, subjectEntityType).catch(console.error);
      }
      // A validation by the partner that sent a held claim, or by a trusted person, releases it.
-     if (claim === 'VALIDATES') {
+     if (claim === 'VALIDATES' && !hidden) {
        await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, signerIsTrusted).catch(console.error);
      }
      // The signer of a held answer signed in, and has trust: they stand behind their own words.
-     if (answering?.addsTo && answering.sawSignIn && signerIsTrusted) {
+     if (answering?.addsTo && answering.sawSignIn && signerIsTrusted && !hidden) {
        await releaseAnswer(answering.addsTo).catch(console.error);
      }
-     if (!heldAnswer) AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
+     if (!heldAnswer && !hidden) AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
     // Include image records in response
     const response: any = {
       success: true,
@@ -1204,7 +1241,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       images: imageRecords.map(img => ({
         id: img.id,
         claimId: img.claimId,
-        url: `/api/images/${img.id}`, // Always use the API endpoint for serving images
+        url: hidden ? closedAddress(img) : `/api/images/${img.id}`, // Always use the API endpoint for serving images
         contentType: (img.metadata as any)?.contentType || 'image/jpeg',
         filename: (img.metadata as any)?.filename || `image_${img.id}`,
         digestMultibase: img.digestMultibase,
@@ -1226,7 +1263,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     };
     
     console.log('=== Response being sent ===');
-    console.log('Response:', JSON.stringify(response, null, 2));
+    inLog('Response:', JSON.stringify(response, null, 2));
     console.log('===========================');
     
     return res.status(200).json(response);
@@ -1261,10 +1298,8 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
       return res.status(400).json({ success: false, error: 'Invalid claim id' });
     }
 
-    const claim = await prisma.claim.findUnique({
-      where: { id },
-      select: { id: true, issuerId: true }
-    });
+    const asked = { where: { id }, select: { id: true, issuerId: true } };
+    const claim = (await prisma.claim.findUnique(asked)) ?? (await (await databaseFor(req, id)).claim.findUnique(asked));
     if (!claim) {
       return res.status(404).json({ success: false, error: 'Claim not found' });
     }
@@ -1333,7 +1368,8 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     
     console.log('Fetching claim with ID:', claimId);
     
-    const claim = await prisma.claim.findUnique({
+    const db = await databaseFor(req, claimId);
+    const claim = await db.claim.findUnique({
       where: { id: claimId },
       include: {
         edges: {
@@ -1358,7 +1394,7 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     console.log('Claim found, fetching associated images...');
     
     // Get associated images
-    const images = await prisma.image.findMany({
+    const images = await db.image.findMany({
       where: { claimId: claim.id }
     });
     
@@ -1535,14 +1571,10 @@ export async function getClaimsBySubject(req: Request, res: Response) {
       const claimUris = claimIds.map(id => `${proto}://${host}/api/claim/${id}`);
 
       // Single query to get all endorsements
-      const endorsements = await prisma.$queryRaw<any[]>`
-        SELECT
-          e.*,
-          CAST(SUBSTRING(e.subject FROM '/api/claim/([0-9]+)$') AS INTEGER) as parent_claim_id
-        FROM "Claim" e
-        WHERE e.subject = ANY(${claimUris})
-        ORDER BY e."effectiveDate" DESC
-      `;
+      const endorsements = (await prisma.claim.findMany({
+        where: { subject: { in: claimUris } },
+        orderBy: { effectiveDate: 'desc' }
+      })).map((e) => ({ ...e, parent_claim_id: Number(/\/api\/claim\/(\d+)$/.exec(e.subject)?.[1]) }));
 
       console.log(`Found ${endorsements.length} endorsements`);
 
@@ -1642,8 +1674,9 @@ export async function getClaimsBySubject(req: Request, res: Response) {
 }
 
 
-/** Claim ids come from the table's own sequence. */
-export async function nextClaimId(): Promise<number> {
+/** Claim ids come from the table's own sequence, a private one's does not. */
+export async function nextClaimId(exposure: Exposure = 'PUBLIC'): Promise<number> {
+  if (exposure !== 'PUBLIC') return privateClaimId();
   const [row] = await prisma.$queryRaw<{ id: bigint }[]>`SELECT nextval(pg_get_serial_sequence('"Claim"', 'id')) AS id`;
   return Number(row.id);
 }
@@ -1681,7 +1714,7 @@ async function answerAllowed(body: any, subject: string): Promise<Pick<Answering
   }
   const m = /\/claims\/(\d+)\/?$/.exec(subject || '');
   if (m) {
-    const target = await prisma.claim.findUnique({ where: { id: Number(m[1]) }, select: { issuerId: true } });
+    const target = await inside.claim.findUnique({ where: { id: Number(m[1]) }, select: { issuerId: true } });
     const owner = await userIdFromIssuer(target?.issuerId ?? null);
     if (owner && (await trustScore(owner)).canWrite) return { hold: null };
   }
@@ -1689,7 +1722,7 @@ async function answerAllowed(body: any, subject: string): Promise<Pick<Answering
   // and the request was posted by someone trusted.
   const askedIn = Number(body?.answersClaimId);
   if (Number.isInteger(askedIn) && askedIn > 0) {
-    const ask = await prisma.claim.findUnique({ where: { id: askedIn }, select: { subject: true, issuerId: true } });
+    const ask = await inside.claim.findUnique({ where: { id: askedIn }, select: { subject: true, issuerId: true } });
     if (ask && ask.subject === subject) {
       const owner = await userIdFromIssuer(ask.issuerId);
       if (owner && (await trustScore(owner)).canWrite) return { hold: null };
@@ -1729,7 +1762,7 @@ async function releaseAnswer(answerId: number): Promise<void> {
   const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] }, orderBy: { claimId: 'asc' } });
   for (const { claimId } of parts) {
     const released = await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${claimId}`;
-    const claim = released ? await prisma.claim.findUnique({ where: { id: claimId } }) : null;
+    const claim = released ? await inside.claim.findUnique({ where: { id: claimId } }) : null;
     if (!claim) continue;
     await nameSigner(claim);
     await EntityDetector.processClaimEntities(claim, { sourceName: claim.author });

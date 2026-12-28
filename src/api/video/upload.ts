@@ -3,6 +3,8 @@ import AWS from 'aws-sdk';
 import crypto from 'crypto';
 import multer from 'multer';
 import { AuthRequest } from '../../lib/auth';
+import { keepClosed } from '../../lib/closedFiles';
+import { askedExposure } from '../../lib/exposure';
 
 // Lazy-initialized S3 client (env vars may not be loaded at import time)
 let s3: AWS.S3 | null = null;
@@ -88,6 +90,11 @@ export async function uploadVideo(req: AuthRequest, res: Response): Promise<Resp
     // player that goes by extension still gets it right.
     const type = req.file.mimetype || '';
     const ext = type.includes('mp4') ? 'mp4' : type.includes('quicktime') ? 'mov' : 'webm';
+
+    // For a private claim: it never goes to the bucket, which anyone can read.
+    const exposure = askedExposure(req.body);
+    if (!exposure) return res.status(400).json({ error: 'exposure is PUBLIC or PRIVATE' });
+    if (exposure !== 'PUBLIC') return res.json({ success: true, videoUrl: await keepClosed(req.file.buffer, ext), videoId });
 
     // Create a key that includes user ID for organization
     const key = `videos/${userId}/${timestamp}_${videoId}.${ext}`;

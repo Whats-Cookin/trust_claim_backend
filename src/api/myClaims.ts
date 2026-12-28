@@ -1,5 +1,7 @@
 import { Response } from 'express';
+import { filePass, ownPrivateClaims } from '../lib/exposure';
 import { prisma } from '../lib/prisma';
+import { isClosed } from '../lib/shown';
 import { userIssuerAliases } from '../lib/userIdentity';
 import { AuthRequest } from '../lib/auth';
 
@@ -12,15 +14,18 @@ export async function getMyClaims(req: AuthRequest, res: Response): Promise<Resp
     const issuers = await userIssuerAliases(Number(req.user.id));
 
     const take = Math.min(Number(req.query.limit) || 50, 200);
-    const claims = await prisma.claim.findMany({
+    const shown = await prisma.claim.findMany({
       where: { issuerId: { in: issuers } },
       orderBy: { id: 'desc' },
       take
     });
+    // Their private ones have numbers of another kind, so they go in by date.
+    const own = await ownPrivateClaims(issuers, take);
+    const claims = own.claims.length ? [...shown, ...own.claims].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, take) : shown;
 
     const ids = claims.map(c => c.id);
     const media = ids.length
-      ? await prisma.image.findMany({ where: { claimId: { in: ids } } })
+      ? await own.db.image.findMany({ where: { claimId: { in: ids } } })
       : [];
 
     const withMedia = claims.map(c => {
@@ -29,7 +34,7 @@ export async function getMyClaims(req: AuthRequest, res: Response): Promise<Resp
         const meta = (m.metadata || {}) as any;
         return meta.type === 'video' || String(meta.contentType || '').startsWith('video/');
       });
-      return { ...c, videoUrl: video?.url || null };
+      return { ...c, videoUrl: (video && isClosed(video.url) ? `/api/images/${video.id}?${filePass(c.id)}` : video?.url) || null };
     });
 
     return res.json({ claims: withMedia });

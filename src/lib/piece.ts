@@ -9,6 +9,7 @@ import { isDrawnName, isLetter, isPhotoOrVideo, isVideo, knownStill, videoStill 
 import { day, Letter, letterOf } from './letter/letter';
 import { claimUri, shortLink, signerUri } from './requests';
 import { serverDid } from './userIdentity';
+import { endInWords, GREY_NAME } from './shown';
 import { getBaseUrl } from './validators';
 
 export interface Piece {
@@ -98,9 +99,9 @@ const isWeb = (uri: string | null | undefined): uri is string => !!uri && /^http
 const isAccount = (uri: string) => /\/users?\/\d+$/.test(uri);
 
 /** What the signer of an answer added to it. */
-export async function additionsTo(answerId: number): Promise<Claim[]> {
+export async function additionsTo(answerId: number, db = prisma): Promise<Claim[]> {
   const rows = await prisma.requestAnswer.findMany({ where: { addsTo: answerId }, select: { claimId: true } });
-  return rows.length ? prisma.claim.findMany({ where: { id: { in: rows.map((r) => r.claimId) } }, orderBy: { id: 'asc' } }) : [];
+  return rows.length ? db.claim.findMany({ where: { id: { in: rows.map((r) => r.claimId) } }, orderBy: { id: 'asc' } }) : [];
 }
 
 const MAX_FACTS = 6;
@@ -126,8 +127,9 @@ export async function loadPiece(id: number): Promise<Piece | null> {
   const vouches = allAdded.filter((c) => c.claim === VOUCH);
   const nodeName = (label: string) => claim.edges.find((e) => e.label === label)?.endNode?.name?.trim() || null;
 
-  const givenLink = added.filter((c) => c.claim === 'SAME_AS' && c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object)).pop()?.object ?? null;
-  const source = isWeb(claim.sourceURI) && claim.sourceURI !== signerUri(id) && !isAccount(claim.sourceURI) ? claim.sourceURI : null;
+  const greyed = (uri: string | null) => !!uri && endInWords(uri) === GREY_NAME;
+  const givenLink = added.filter((c) => c.claim === 'SAME_AS' && c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object) && !greyed(c.object)).pop()?.object ?? null;
+  const source = isWeb(claim.sourceURI) && !greyed(claim.sourceURI) && claim.sourceURI !== signerUri(id) && !isAccount(claim.sourceURI) ? claim.sourceURI : null;
   const video = media.find(isVideo);
   const photo = media.find((m) => !isVideo(m) && isPhotoOrVideo(m));
   const letter = media.find(isLetter);
@@ -149,7 +151,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
     signIns: [...new Map([claim, ...added].flatMap((c) => witnessedSignIn(c) ?? []).map((s) => [s.with, s])).values()],
     emails: [...new Map(added.flatMap((c) => emailShown(c) ?? []).map((e) => [e.domain, e])).values()],
     drawnName: media.find(isDrawnName)?.url ?? null,
-    on: { name: answer?.request.subjectName || nodeName('subject') || shortLink(claim.subject), link: claim.subject },
+    on: { name: (greyed(claim.subject) ? GREY_NAME : answer?.request.subjectName) || nodeName('subject') || shortLink(claim.subject), link: claim.subject },
     when: day(claim.effectiveDate ?? claim.createdAt),
     signed: day(claim.createdAt),
     video: video

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { shownEdges } from '../lib/claimHolds';
+import { greyClaimNode, withPrivateClaims } from '../lib/exposure';
 
 // Get claim graph - returns nodes directly connected to a claim
 export async function getClaimGraph(req: Request, res: Response): Promise<Response | void> {
@@ -26,6 +27,12 @@ export async function getClaimGraph(req: Request, res: Response): Promise<Respon
         nodeIds.add(e.endNodeId);
       }
     });
+    // A private claim: greyed, between the public nodes it connects
+    const grey = nodeIds.size === 0 ? await greyClaimNode(numericClaimId) : null;
+    if (grey && !grey.edgesFrom.length) {
+      return res.json({ nodes: [grey], count: 1 });
+    }
+    grey?.edgesFrom.forEach(e => nodeIds.add(e.endNodeId));
 
     if (nodeIds.size === 0) {
       return res.json({ nodes: [], count: 0 });
@@ -57,9 +64,10 @@ export async function getClaimGraph(req: Request, res: Response): Promise<Respon
       },
     });
 
+    const shownNodes = [...(grey ? [grey] : []), ...(await withPrivateClaims(nodes, 50))];
     return res.json({
-      nodes: nodes,
-      count: nodes.length,
+      nodes: shownNodes,
+      count: shownNodes.length,
     });
   } catch (error) {
     console.error('Error fetching claim graph:', error);

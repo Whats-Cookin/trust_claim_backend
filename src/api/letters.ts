@@ -4,7 +4,9 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { TestimonialRequest } from '@prisma/client';
 import multer from 'multer';
+import { databaseFor, databaseForFiles } from '../lib/exposure';
 import { prisma } from '../lib/prisma';
+import { isClosed } from '../lib/shown';
 import { documentOf, fetchFile, keepDocument, MAX_FILE, pageFile, problemWith, shown } from '../lib/letter/documents';
 import { isLetter } from '../lib/media';
 import { KEY_HEADER, keyHash } from '../lib/requests';
@@ -87,9 +89,10 @@ export async function getDocument(req: Request, res: Response): Promise<any> {
 /** The newest letter on a claim. Its file outlives a deleted claim; its address does not. */
 async function letterRow(req: Request) {
   const claimId = /^\d{1,9}$/.test(req.params.id) ? Number(req.params.id) : 0;
+  const db = req.query.token ? databaseForFiles(req) : await databaseFor(req, claimId);
   const [claim, media] = await Promise.all([
-    prisma.claim.findUnique({ where: { id: claimId }, select: { id: true } }),
-    prisma.image.findMany({ where: { claimId }, orderBy: { id: 'desc' } }),
+    db.claim.findUnique({ where: { id: claimId }, select: { id: true } }),
+    db.image.findMany({ where: { claimId }, orderBy: { id: 'desc' } }),
   ]);
   return (claim && media.find(isLetter)) || null;
 }
@@ -98,12 +101,13 @@ async function letterRow(req: Request) {
 export async function getLetter(req: Request, res: Response): Promise<any> {
   const row = await letterRow(req);
   if (!row) return res.status(404).json(NOT_FOUND);
-  return sendPdf(res.set('X-Robots-Tag', 'noindex'), await fetchFile(row.url), (row.metadata as any).filename, DAY);
+  return sendPdf(res.set('X-Robots-Tag', 'noindex'), await fetchFile(row.url), (row.metadata as any).filename, isClosed(row.url) ? 'private, no-store' : DAY);
 }
 
 // GET /api/claims/:id/letter/:page.jpg
 export async function getLetterPage(req: Request, res: Response): Promise<any> {
   const row = await letterRow(req);
-  const page = row && (await pageFile(row.url, Number(req.params.page)));
+  // Page pictures are made for the letter's own page, which a private one does not have.
+  const page = row && !isClosed(row.url) && (await pageFile(row.url, Number(req.params.page)));
   return page ? res.set('X-Robots-Tag', 'noindex').set('Cache-Control', DAY).sendFile(page) : res.status(404).json(NOT_FOUND);
 }

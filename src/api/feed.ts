@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { boundedLimit, boundedPage } from '../lib/paging';
-import { heldClaimIds, NOT_HELD_SQL } from '../lib/claimHolds';
+import { heldClaimIds } from '../lib/claimHolds';
 
 // Get feed entries
 export async function getFeed(req: Request, res: Response) {
@@ -12,103 +12,46 @@ export async function getFeed(req: Request, res: Response) {
     const limitNum = boundedLimit(limit);
     const searchTerm = ((query || search) as string)?.trim();
     
-    let claims: any[];
-    let where: any;
-    
-    // If search term provided, use raw SQL for better performance
+    const where: Prisma.ClaimWhereInput = {
+      effectiveDate: { not: null },
+      statement: { not: null },
+      id: { notIn: await heldClaimIds() }
+    };
     if (searchTerm) {
-      const searchQuery = `%${searchTerm}%`;
-      
-      // Build filter conditions for SQL
-      let filterCondition = '';
-      if (filter === 'ratings') {
-        filterCondition = 'AND (c.stars IS NOT NULL OR c.score IS NOT NULL)';
-      } else if (filter === 'credentials') {
-        filterCondition = `AND c.claim = 'HAS' AND c.object ILIKE '%credential%'`;
-      }
-      
-      claims = await prisma.$queryRaw<any[]>`
-        SELECT DISTINCT ON (c.id)
-          c.*,
-          json_agg(DISTINCT e.*) as edges
-        FROM "Claim" c
-        LEFT JOIN "Edge" e ON c.id = e."claimId"
-        WHERE c."effectiveDate" IS NOT NULL
-          AND c.statement IS NOT NULL
-          AND (
-            c.subject ILIKE ${searchQuery} OR
-            c.statement ILIKE ${searchQuery} OR
-            c.object ILIKE ${searchQuery} OR
-            c."sourceURI" ILIKE ${searchQuery} OR
-            c.aspect ILIKE ${searchQuery}
-          )
-          ${Prisma.raw(filterCondition)}
-          ${Prisma.raw(NOT_HELD_SQL)}
-        GROUP BY c.id
-        ORDER BY c.id DESC, c."effectiveDate" DESC
-        LIMIT ${limitNum}
-        OFFSET ${(pageNum - 1) * limitNum}
-      `;
-      
-      // Get edges with nodes for the claims
-      const claimIds = claims.map(c => c.id);
-      const edges = await prisma.edge.findMany({
-        where: { claimId: { in: claimIds } },
-        include: {
-          startNode: true,
-          endNode: true
-        }
-      });
-      
-      // Map edges to claims
-      const edgesByClaimId = edges.reduce((acc, edge) => {
-        if (!acc[edge.claimId]) acc[edge.claimId] = [];
-        acc[edge.claimId].push(edge);
-        return acc;
-      }, {} as Record<number, typeof edges>);
-      
-      // Add edges to claims
-      claims.forEach(claim => {
-        claim.edges = edgesByClaimId[claim.id] || [];
-      });
-      
-      // Continue with the same transformation logic below...
-    } else {
-      // Original logic for non-search queries
-      where = {
-        effectiveDate: { not: null },
-        statement: { not: null }
+      where.AND = {
+        OR: ['subject', 'statement', 'object', 'sourceURI', 'aspect'].map(field => ({
+          [field]: { contains: searchTerm, mode: 'insensitive' }
+        }))
       };
-      
-      // Add optional filters
-      if (filter === 'ratings') {
-        where.OR = [
-          { stars: { not: null } },
-          { score: { not: null } }
-        ];
-      } else if (filter === 'credentials') {
-        where.claim = 'HAS';
-        where.object = { contains: 'credential' };
-      }
-      
-      // Get claims with their edges
-      where.id = { notIn: await heldClaimIds() };
-      claims = await prisma.claim.findMany({
-        where,
-        orderBy: { effectiveDate: 'desc' },
-        skip: (pageNum - 1) * limitNum,
-        take: limitNum,
-        include: {
-          edges: {
-            include: {
-              startNode: true,
-              endNode: true
-            }
+    }
+
+    // Add optional filters
+    if (filter === 'ratings') {
+      where.OR = [
+        { stars: { not: null } },
+        { score: { not: null } }
+      ];
+    } else if (filter === 'credentials') {
+      where.claim = 'HAS';
+      where.object = { contains: 'credential', ...(searchTerm && { mode: 'insensitive' }) };
+    }
+
+    // Get claims with their edges
+    const claims = await prisma.claim.findMany({
+      where,
+      orderBy: searchTerm ? { id: 'desc' } : { effectiveDate: 'desc' },
+      skip: (pageNum - 1) * limitNum,
+      take: limitNum,
+      include: {
+        edges: {
+          include: {
+            startNode: true,
+            endNode: true
           }
         }
-      });
-    }
-    
+      }
+    });
+
     // Transform to feed entries
     const entries = await Promise.all(claims.map(async claim => {
       // Get entity info for subject
@@ -150,36 +93,8 @@ export async function getFeed(req: Request, res: Response) {
     }));
     
     // Get total count for pagination
-    let total: number;
-    if (searchTerm) {
-      const searchQuery = `%${searchTerm}%`;
-      let filterCondition = '';
-      if (filter === 'ratings') {
-        filterCondition = 'AND (c.stars IS NOT NULL OR c.score IS NOT NULL)';
-      } else if (filter === 'credentials') {
-        filterCondition = `AND c.claim = 'HAS' AND c.object ILIKE '%credential%'`;
-      }
-      
-      const countResult = await prisma.$queryRaw<[{count: bigint}]>`
-        SELECT COUNT(DISTINCT c.id) as count
-        FROM "Claim" c
-        WHERE c."effectiveDate" IS NOT NULL
-          AND c.statement IS NOT NULL
-          AND (
-            c.subject ILIKE ${searchQuery} OR
-            c.statement ILIKE ${searchQuery} OR
-            c.object ILIKE ${searchQuery} OR
-            c."sourceURI" ILIKE ${searchQuery} OR
-            c.aspect ILIKE ${searchQuery}
-          )
-          ${Prisma.raw(filterCondition)}
-          ${Prisma.raw(NOT_HELD_SQL)}
-      `;
-      total = Number(countResult[0].count);
-    } else {
-      total = await prisma.claim.count({ where });
-    }
-    
+    const total = await prisma.claim.count({ where });
+
     res.json({ 
       entries,
       pagination: {

@@ -27,6 +27,7 @@ export interface Witness {
   evidence?: string[]; // digestMultibase of each file the claim was made with
   unsignedBy?: string; // the author a document names, who did not make this claim
   typedName?: string;  // the name the actor typed; nobody checked it
+  exposure?: string;   // set when the signer made it private
   corrects?: string;   // when the version of this claim that this one takes the place of was signed
   at: string;
 }

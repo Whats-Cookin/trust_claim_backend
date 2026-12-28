@@ -9,7 +9,10 @@ const db: any = {
   $executeRaw: jest.fn(),
 };
 db.$transaction = jest.fn((work: any) => work(db));
-jest.mock('../src/lib/prisma', () => ({ prisma: new Proxy({}, { get: (_, name) => db[name] }) }));
+jest.mock('../src/lib/prisma', () => {
+  const prisma = new Proxy({}, { get: (_, name) => db[name] });
+  return { prisma, inside: prisma, opened: () => prisma };
+});
 jest.mock('../src/lib/claimSigning', () => ({ signWitnessedClaim: jest.fn(async () => '{}') }));
 jest.mock('../src/services/pipelineTrigger', () => ({ PipelineTrigger: { processClaim: jest.fn(async () => undefined) } }));
 jest.mock('../src/services/atprotoPublisher', () => ({ AtprotoPublisher: { publishClaim: jest.fn(async () => undefined) } }));

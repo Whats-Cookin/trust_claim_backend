@@ -6,10 +6,9 @@
  */
 
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { AtprotoIndexer } from '../services/atprotoIndexer';
 
-const prisma = new PrismaClient();
 
 /**
  * GET /api/atproto/claims?subject=URL
