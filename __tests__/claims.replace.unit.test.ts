@@ -17,6 +17,7 @@ jest.mock('../src/lib/prisma', () => ({
     edge: { deleteMany: jest.fn() },
     image: { deleteMany: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(), create: jest.fn() },
     oidcClient: { findUnique: jest.fn() },
+    requestAnswer: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   },
 }));
@@ -28,10 +29,22 @@ jest.mock('../src/services/entityDetector', () => ({ EntityDetector: { processCl
 jest.mock('../src/services/pipelineTrigger', () => ({ PipelineTrigger: { processClaim: jest.fn().mockResolvedValue(undefined) } }));
 jest.mock('../src/services/atprotoPublisher', () => ({ AtprotoPublisher: { publishClaim: jest.fn().mockResolvedValue(undefined) } }));
 
+// Who a session proves, and that they have enough trust to post.
+jest.mock('../src/lib/userIdentity', () => ({
+  ...jest.requireActual('../src/lib/userIdentity'),
+  userIssuerDid: jest.fn(async () => 'did:example:alice'),
+  userIssuerAliases: jest.fn(async () => ['did:example:alice']),
+}));
+jest.mock('../src/lib/trustScore', () => ({
+  ...jest.requireActual('../src/lib/trustScore'),
+  trustScore: jest.fn(async () => ({ canWrite: true })),
+}));
+
 import { createClaim, deleteClaim } from '../src/api/claims';
 import { AuthRequest } from '../src/lib/auth';
 import { prisma } from '../src/lib/prisma';
 
+const ALICE_ID = 1;
 const ALICE = 'did:example:alice';
 const BOB = 'did:example:bob';
 
@@ -45,7 +58,7 @@ function mockRes() {
 describe('deleteClaim (plain delete — media never deleted, auth-gated)', () => {
   it('400 on non-numeric id', async () => {
     const { res, status } = mockRes();
-    const req = { params: { id: 'abc' }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { params: { id: 'abc' }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await deleteClaim(req, res);
     expect(status).toHaveBeenCalledWith(400);
   });
@@ -53,7 +66,7 @@ describe('deleteClaim (plain delete — media never deleted, auth-gated)', () =>
   it('404 when the claim does not exist', async () => {
     (prisma.claim.findUnique as jest.Mock).mockResolvedValue(null);
     const { res, status } = mockRes();
-    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await deleteClaim(req, res);
     expect(status).toHaveBeenCalledWith(404);
   });
@@ -61,7 +74,7 @@ describe('deleteClaim (plain delete — media never deleted, auth-gated)', () =>
   it('403 when the requester is a different verified issuer', async () => {
     (prisma.claim.findUnique as jest.Mock).mockResolvedValue({ id: 5, issuerId: BOB });
     const { res, status, json } = mockRes();
-    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await deleteClaim(req, res);
     expect(status).toHaveBeenCalledWith(403);
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ code: 'DELETE_FORBIDDEN' }));
@@ -82,7 +95,7 @@ describe('deleteClaim (plain delete — media never deleted, auth-gated)', () =>
     (prisma.edge.deleteMany as jest.Mock).mockResolvedValue({ count: 2 });
     (prisma.claim.delete as jest.Mock).mockResolvedValue({ id: 5 });
     const { res, json } = mockRes();
-    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { params: { id: '5' }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await deleteClaim(req, res);
 
     expect(prisma.edge.deleteMany).toHaveBeenCalledWith({ where: { claimId: 5 } });
@@ -100,7 +113,7 @@ describe('createClaim replace (replaceClaimId — auth-gated, media never delete
   it('404 when replaceClaimId does not exist', async () => {
     (prisma.claim.findUnique as jest.Mock).mockResolvedValue(null);
     const { res, status } = mockRes();
-    const req = { body: { ...baseBody, replaceClaimId: 999 }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { body: { ...baseBody, replaceClaimId: 999 }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await createClaim(req, res);
     expect(status).toHaveBeenCalledWith(404);
     expect(prisma.image.deleteMany).not.toHaveBeenCalled();
@@ -108,7 +121,7 @@ describe('createClaim replace (replaceClaimId — auth-gated, media never delete
 
   it('400 when replaceClaimId is not an integer', async () => {
     const { res, status } = mockRes();
-    const req = { body: { ...baseBody, replaceClaimId: 'xyz' }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { body: { ...baseBody, replaceClaimId: 'xyz' }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await createClaim(req, res);
     expect(status).toHaveBeenCalledWith(400);
   });
@@ -116,7 +129,7 @@ describe('createClaim replace (replaceClaimId — auth-gated, media never delete
   it('403 when the target claim belongs to a different issuer — media untouched', async () => {
     (prisma.claim.findUnique as jest.Mock).mockResolvedValue({ id: 7, issuerId: BOB });
     const { res, status, json } = mockRes();
-    const req = { body: { ...baseBody, replaceClaimId: 7 }, headers: {}, user: { id: ALICE } } as unknown as AuthRequest;
+    const req = { body: { ...baseBody, replaceClaimId: 7 }, headers: {}, user: { id: ALICE_ID } } as unknown as AuthRequest;
     await createClaim(req, res);
     expect(status).toHaveBeenCalledWith(403);
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ code: 'REPLACE_FORBIDDEN' }));
@@ -149,7 +162,7 @@ describe('replace media carry-forward is per kind', () => {
     const req = {
       body: { subject: 'https://example.org/thing', claim: 'RATED', replaceClaimId: 7, ...body },
       headers: {},
-      user: { id: ALICE },
+      user: { id: ALICE_ID },
     } as unknown as AuthRequest;
     await createClaim(req, res);
     const call = tx.image.updateMany.mock.calls[0];

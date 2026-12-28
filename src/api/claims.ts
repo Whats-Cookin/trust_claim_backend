@@ -1646,7 +1646,8 @@ export async function nextClaimId(): Promise<number> {
 /** A claim's words on its own node, as the graph pipeline writes them (claims_to_nodes make_description). */
 const graphText = (claim: Claim) => [claim.stars ? `${claim.stars} out of 5` : '', claim.statement].filter(Boolean).join('\n');
 
-// When a deleted claim was an answer, what its signer added goes with it.
+// When a deleted claim was an answer, what its signer added goes with it, and so does
+// their name in the graph: the address that carries it was made for this answer only.
 async function deleteAnswerParts(answerId: number): Promise<void> {
   const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] } });
   if (!parts.length) return;
@@ -1656,6 +1657,7 @@ async function deleteAnswerParts(answerId: number): Promise<void> {
     prisma.claim.deleteMany({ where: { id: { in: ids } } }),
     prisma.requestAnswer.deleteMany({ where: { claimId: { in: ids } } }),
     prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ANY(${ids})`,
+    prisma.node.deleteMany({ where: { nodeUri: signerUri(answerId), edgesTo: { none: {} }, edgesFrom: { none: {} } } }),
   ]);
 }
 

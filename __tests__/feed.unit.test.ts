@@ -29,6 +29,7 @@ describe('Feed Search Tests', () => {
   beforeEach(() => {
     // Reset mocks
     jest.clearAllMocks();
+    (prisma.$queryRaw as jest.Mock).mockResolvedValue([]); // no held claims
     
     // Setup mock response
     responseData = null;
