@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../../lib/prisma';
+import { requireSecret } from '../../lib/secrets';
 
 /**
  * Verifies a token from the bookmarklet
@@ -17,7 +18,7 @@ function verifyVerificationToken(token: string): {
   try {
     const decoded = jwt.verify(
       token,
-      process.env.VERIFICATION_SECRET || 'verification-secret-key'
+      requireSecret('VERIFICATION_SECRET')
     ) as any;
     
     return {

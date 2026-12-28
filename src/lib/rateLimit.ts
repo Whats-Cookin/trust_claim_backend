@@ -14,6 +14,23 @@ function sweep(now: number) {
 }
 
 /**
+ * The caller's address. nginx sets X-Real-IP to the peer it saw. When that peer
+ * is the public front proxy, the front proxy's X-Forwarded-For entry names the
+ * real client; any other peer is a LAN VM and is the client itself, so a header
+ * it sends can't choose its bucket.
+ */
+export function clientIp(req: Request): string {
+  const peer = (req.headers['x-real-ip'] as string | undefined)?.trim() || req.socket.remoteAddress || 'unknown';
+  if (peer === (process.env.FRONT_PROXY_IP || '10.0.0.1')) {
+    const xff = (req.headers['x-forwarded-for'] as string | undefined)?.split(',').map((v) => v.trim()).filter(Boolean) || [];
+    // nginx appended the front proxy last; the entry before it is what the front proxy saw.
+    const fromProxy = xff.length >= 2 ? xff[xff.length - 2] : xff[0];
+    return fromProxy || peer;
+  }
+  return peer;
+}
+
+/**
  * Cheap per-IP limiter for the routes a stranger can reach without a login.
  * Not a defence against a determined attacker with many addresses — it keeps a
  * single caller from enumerating tokens or filling the table.
@@ -30,7 +47,7 @@ export function rateLimit(opts: {
     const now = Date.now();
     if (buckets.size > 10000) sweep(now);
 
-    const ip = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0].trim() || req.ip || 'unknown';
+    const ip = clientIp(req);
     const key = `${opts.name}:${opts.key ? opts.key(req) : ip}`;
     const existing = buckets.get(key);
 

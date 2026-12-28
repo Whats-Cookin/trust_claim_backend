@@ -203,6 +203,7 @@ export class AtprotoOAuth {
     displayName?: string;
     avatar?: string;
     email?: string;
+    emailConfirmed?: boolean;
     scope: string;
   }> {
     const client = await ensureClient();
@@ -232,11 +233,13 @@ export class AtprotoOAuth {
     const grantedScopes = new Set(grantedScope.split(/\s+/).filter(Boolean));
 
     let email: string | undefined;
+    let emailConfirmed = false;
     if (grantedScopes.has('transition:email')) {
       try {
         // Pull account email from the authenticated PDS session.
         const sessionData = await (session as any).agent.com.atproto.server.getSession();
         email = sessionData?.data?.email;
+        emailConfirmed = sessionData?.data?.emailConfirmed === true;
       } catch (err) {
         console.warn('ATProto OAuth: failed to fetch email from com.atproto.server.getSession', err);
       }
@@ -248,6 +251,7 @@ export class AtprotoOAuth {
       displayName,
       avatar,
       email,
+      emailConfirmed,
       scope: grantedScope,
     };
   }

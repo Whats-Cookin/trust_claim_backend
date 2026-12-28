@@ -6,6 +6,7 @@ import multer from 'multer';
 import { promises as fs } from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { boundedLimit, boundedPage } from '../lib/paging';
 
 // Configure multer for image uploads
 const upload = multer({
@@ -148,8 +149,8 @@ export async function getClaimsV3(req: Request, res: Response) {
     } = req.query;
     
     // Parse numeric values
-    const parsedPage = parseInt(page as string) || 1;
-    const parsedLimit = parseInt(limit as string) || 20;
+    const parsedPage = boundedPage(page);
+    const parsedLimit = boundedLimit(limit, 20);
     
     // Build where clause
     const where: any = {};
@@ -221,7 +222,11 @@ export const createClaimV3WithImages: RequestHandler[] = [
           const imageInfo = claimData.images?.[i] || {};
           
           // Generate unique filename
-          const fileExt = path.extname(file.originalname);
+          // The extension comes from an allow-list of raster types, never from the
+          // uploaded name: a ".html" name must not become a page on our origin.
+          const RASTER_EXT: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' };
+          const fileExt = RASTER_EXT[file.mimetype];
+          if (!fileExt) continue;
           const fileName = `${crypto.randomBytes(16).toString('hex')}${fileExt}`;
           const filePath = path.join(uploadDir, fileName);
           

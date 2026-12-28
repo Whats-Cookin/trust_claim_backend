@@ -65,16 +65,22 @@ async function fetchImageBuffer(url: string): Promise<Buffer | null> {
 /** Extract first frame from a video URL using ffmpeg */
 async function extractVideoFrame(videoUrl: string): Promise<Buffer | null> {
   try {
-    const fullUrl = videoUrl.startsWith('/') ? BASE_URL + videoUrl : videoUrl;
+    // Only our own storage, only over https, and never for long: ffmpeg would
+    // otherwise follow any URL or protocol a claim names.
+    const cdn = (process.env.LT_STORAGE_CDN_URL || '').replace(/\/+$/, '');
+    if (!cdn || !videoUrl.startsWith(cdn + '/')) return null;
+    const fullUrl = videoUrl;
     const tmpOut = path.join(CACHE_DIR, `frame_${Date.now()}.png`);
     await execFileAsync('ffmpeg', [
+      '-protocol_whitelist', 'https,tls,tcp',
+      '-rw_timeout', '15000000',
       '-i', fullUrl,
       '-ss', '00:00:01',
       '-vframes', '1',
       '-f', 'image2',
       tmpOut,
       '-y'
-    ]);
+    ], { timeout: 30000 });
     const buf = fs.readFileSync(tmpOut);
     fs.unlinkSync(tmpOut);
     return buf;

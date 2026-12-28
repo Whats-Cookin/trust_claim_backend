@@ -10,6 +10,8 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import * as oidc from '../lib/oidc';
+import { requireSecret } from '../lib/secrets';
+import { isEmailVerified } from '../lib/emailProof';
 
 const SESSION_COOKIE = 'lt_idp_session';
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -18,7 +20,8 @@ const CODE_TTL_MS = 5 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const SESSION_TTL_JWT = '30d';
 const FRONTEND_URL = process.env.FRONTEND_URL || process.env.BASE_URL || 'https://dev.linkedtrust.us';
-const ACCESS_SECRET = process.env.ACCESS_SECRET || 'access-secret';
+// Read at use: dotenv loads after module imports are evaluated.
+const ACCESS_SECRET = () => requireSecret('ACCESS_SECRET');
 // Dedicated secret for SSO invites — NO insecure fallback. If unset, invites are
 // disabled (fail closed) rather than verifiable with a guessable default. This is
 // what makes invites mintable only by someone with this server's .env.
@@ -37,7 +40,7 @@ function readCookie(req: Request, name: string): string | undefined {
 }
 
 function setSessionCookie(res: Response, userId: number): void {
-  const token = jwt.sign({ userId, type: 'idp_session' }, ACCESS_SECRET, { expiresIn: SESSION_TTL_JWT });
+  const token = jwt.sign({ userId, type: 'idp_session' }, ACCESS_SECRET(), { expiresIn: SESSION_TTL_JWT });
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: true,
@@ -51,7 +54,7 @@ function sessionUserId(req: Request): number | null {
   const token = readCookie(req, SESSION_COOKIE);
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, ACCESS_SECRET) as any;
+    const decoded = jwt.verify(token, ACCESS_SECRET()) as any;
     if (decoded.type !== 'idp_session') return null;
     return Number(decoded.userId);
   } catch {
@@ -130,6 +133,10 @@ export async function authorize(req: Request, res: Response): Promise<void> {
   if (response_type !== 'code' && response_type !== 'token') {
     return fail('unsupported_response_type', 'supported: code, token');
   }
+  // Implicit tokens travel in the browser; only the public (Odoo) clients need it.
+  if (response_type === 'token' && !client.isPublic) {
+    return fail('unauthorized_client', 'implicit flow is only for public clients');
+  }
 
   const scopes = grantScopes(scope, client.allowedScopes);
   if (!scopes.includes('openid')) return fail('invalid_scope', 'openid scope is required');
@@ -207,9 +214,14 @@ export async function token(req: Request, res: Response): Promise<void> {
   let clientSecret = body.client_secret as string | undefined;
   const authHeader = req.headers.authorization;
   if (authHeader?.startsWith('Basic ')) {
-    const [id, secret] = Buffer.from(authHeader.slice(6), 'base64').toString().split(':');
-    clientId = clientId || id;
-    clientSecret = clientSecret || secret;
+    // RFC 6749 2.3.1: id and secret are form-urlencoded, split on the FIRST colon.
+    const decoded = Buffer.from(authHeader.slice(6), 'base64').toString();
+    const i = decoded.indexOf(':');
+    if (i > 0) {
+      const dec = (v: string) => { try { return decodeURIComponent(v.replace(/\+/g, ' ')); } catch { return v; } };
+      clientId = clientId || dec(decoded.slice(0, i));
+      clientSecret = clientSecret || dec(decoded.slice(i + 1));
+    }
   }
 
   const code = body.code as string | undefined;
@@ -252,8 +264,12 @@ export async function token(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  // One-time use.
-  await prisma.oidcAuthCode.update({ where: { code }, data: { consumedAt: new Date() } });
+  // One-time use: only the request that flips consumedAt wins a race.
+  const consumed = await prisma.oidcAuthCode.updateMany({ where: { code, consumedAt: null }, data: { consumedAt: new Date() } });
+  if (consumed.count !== 1) {
+    res.status(400).json({ error: 'invalid_grant', error_description: 'code is invalid, expired, or already used' });
+    return;
+  }
 
   const scopes = authCode.scope.split(' ').filter(Boolean);
   const user = await prisma.user.findUnique({ where: { id: authCode.userId } });
@@ -269,7 +285,7 @@ export async function token(req: Request, res: Response): Promise<void> {
       clientId,
       scopes,
       nonce: authCode.nonce,
-      identity: { email: user.email, name: user.name },
+      identity: { email: user.email, name: user.name, emailVerified: await isEmailVerified(user.id, user.email) },
     }),
   ]);
 
@@ -313,7 +329,7 @@ export async function userinfo(req: Request, res: Response): Promise<void> {
   const out: Record<string, unknown> = { sub: String(user.id), user_id: String(user.id) };
   if (claims.scopes.includes('email') && user.email) {
     out.email = user.email;
-    out.email_verified = true;
+    out.email_verified = await isEmailVerified(user.id, user.email);
   }
   if (claims.scopes.includes('profile') && user.name) out.name = user.name;
   if (claims.scopes.includes('trust')) out.trust = await oidc.resolveTrustSignal(user.id);
@@ -329,13 +345,15 @@ export async function session(req: Request, res: Response): Promise<void> {
   const bearer = req.headers.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7)
     : undefined;
-  const ltToken = bearer || (req.body && req.body.access_token);
+  // Header only: a cross-site form can post a body but cannot set Authorization,
+  // so another site can't plant its own account in this browser's IdP session.
+  const ltToken = bearer;
   if (!ltToken) {
     res.status(400).json({ error: 'missing_token' });
     return;
   }
   try {
-    const decoded = jwt.verify(ltToken, ACCESS_SECRET) as any;
+    const decoded = jwt.verify(ltToken, ACCESS_SECRET()) as any;
     if (decoded.type !== 'access') throw new Error('not an access token');
     setSessionCookie(res, Number(decoded.userId));
     res.status(204).end();
@@ -368,7 +386,7 @@ export async function bindInvite(req: Request, res: Response): Promise<void> {
   }
   let authUserId: number;
   try {
-    const decoded = jwt.verify(ltToken, ACCESS_SECRET) as any;
+    const decoded = jwt.verify(ltToken, ACCESS_SECRET()) as any;
     if (decoded.type !== 'access') throw new Error('not an access token');
     authUserId = Number(decoded.userId);
   } catch {

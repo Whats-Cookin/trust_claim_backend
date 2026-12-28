@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Claim } from '@prisma/client';
+import { custodialPublicKey } from './userIdentity';
 import { 
   LinkedClaim, 
   prepareServerSigning, 
@@ -163,7 +164,13 @@ export async function verifyClaimSignature(
     
     // Keys from .env may have escaped newlines; detect the key type from the
     // parsed key rather than the PEM text (PKCS8/SPKI headers don't name it)
-    const publicKey = crypto.createPublicKey(serverKeyPair.publicKey.replace(/\\n/g, '\n'));
+    // A custodial user's claim is signed with their did:web key; anything else
+    // with the server key.
+    const vm = String(proofObj.verificationMethod || '');
+    const custodial = vm.startsWith('did:web:') ? await custodialPublicKey(vm) : null;
+    if (vm.startsWith('did:web:') && !custodial) return false;
+    if (!serverKeyPair) initializeServerKeys();
+    const publicKey = custodial ?? crypto.createPublicKey(serverKeyPair.publicKey.replace(/\\n/g, '\n'));
     if (publicKey.asymmetricKeyType === 'ed25519') {
       return crypto.verify(null, Buffer.from(message), publicKey, Buffer.from(proofValue, 'base64'));
     } else {

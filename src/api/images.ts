@@ -21,8 +21,11 @@ export async function getImage(req: Request, res: Response): Promise<Response | 
     
     // If it's a data URL, serve it directly
     if (image.url.startsWith('data:')) {
-      const contentType = (image.metadata as any)?.contentType || 'image/jpeg';
+      // Only raster image types are served from our origin; never HTML or SVG.
+      const declared = String((image.metadata as any)?.contentType || 'image/jpeg').toLowerCase();
+      const contentType = /^image\/(jpeg|jpg|png|gif|webp|avif)$/.test(declared) ? declared : 'application/octet-stream';
       res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=31536000'); // Cache for 1 year
       
       // Extract base64 data from data URL
@@ -43,6 +46,9 @@ export async function getImage(req: Request, res: Response): Promise<Response | 
       res.send(transparentPng);
     } else {
       // Redirect to the actual URL so <img> and <video> tags work directly
+      if (!/^https?:\/\//i.test(image.url)) {
+        return res.status(404).json({ error: 'Image not found' });
+      }
       return res.redirect(302, image.url);
     }
   } catch (error) {

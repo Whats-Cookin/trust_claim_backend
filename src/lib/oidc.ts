@@ -72,6 +72,7 @@ export function discoveryDocument() {
 export interface IdentityClaims {
   email?: string | null;
   name?: string | null;
+  emailVerified?: boolean;
 }
 
 export interface TrustRole {
@@ -142,9 +143,14 @@ function verifiedByRoot(claim: {
 // Map an OIDC user to their claim-graph subject DID. Bluesky/wallet users carry
 // a real DID in authProviderId; OAuth-only users have none yet (→ no signal).
 async function subjectDids(userId: number): Promise<string[]> {
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  const id = user?.authProviderId || '';
-  return id.startsWith('did:') ? [id] : [];
+  // The DID they issue as (custodial did:web or proven did:plc / did:ethr), plus a
+  // did: they signed in with before DIDs were recorded.
+  const [row, user] = await Promise.all([
+    prisma.userDid.findUnique({ where: { userId } }),
+    prisma.user.findUnique({ where: { id: userId } }),
+  ]);
+  const ids = [row?.did, user?.authProviderId].filter((v): v is string => !!v && v.startsWith('did:'));
+  return Array.from(new Set(ids));
 }
 
 // Resolve the user's trust standing from root-anchored capability/grant claims.
@@ -194,7 +200,7 @@ export async function signIdToken(opts: {
 
   if (scopes.includes('email') && identity.email) {
     payload.email = identity.email;
-    payload.email_verified = true;
+    payload.email_verified = identity.emailVerified === true;
   }
   if (scopes.includes('profile') && identity.name) {
     payload.name = identity.name;
@@ -273,21 +279,35 @@ function hostPatternToRegExp(hostPattern: string): RegExp | null {
   return new RegExp(`^${firstRe}\\.${rest.map(escape).join('\\.')}$`);
 }
 
+// A redirect URI is compared only after the browser's own parser has read it, and
+// only if it is already in that parser's canonical form. A string the matcher sees
+// one way and the browser follows another (a backslash, userinfo, percent-escapes
+// in the host) is refused outright.
+function parseRedirectUri(s: string): URL | null {
+  if (/[\\\s@]/.test(s)) return null;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (u.username || u.password || u.hash) return null;
+  if (u.href !== s) return null;
+  return u;
+}
+
 export function redirectUriMatches(pattern: string, uri: string): boolean {
+  const u = parseRedirectUri(uri);
+  if (!u) return false;
   if (pattern === uri) return true;
   if (!pattern.includes('*')) return false;
 
-  const split = (s: string) => {
-    const m = /^(https?:\/\/)([^/?#]+)([^#]*)$/i.exec(s);
-    return m ? { scheme: m[1].toLowerCase(), host: m[2].toLowerCase(), rest: m[3] } : null;
-  };
-  const p = split(pattern);
-  const u = split(uri);
-  if (!p || !u) return false;
-  if (p.scheme !== u.scheme || p.rest !== u.rest) return false;
+  const m = /^(https?:)\/\/([^/?#:]+)(:\d+)?(\/[^?#]*)(\?[^#]*)?$/i.exec(pattern);
+  if (!m) return false;
+  const [, scheme, hostPattern, port = '', path, query = ''] = m;
+  if (u.protocol !== scheme.toLowerCase()) return false;
+  if ((u.port ? `:${u.port}` : '') !== port) return false;
+  if (u.pathname !== path || u.search !== query) return false;
 
-  const re = hostPatternToRegExp(p.host);
-  return re ? re.test(u.host) : false;
+  const re = hostPatternToRegExp(hostPattern.toLowerCase());
+  return re ? re.test(u.hostname) : false;
 }
 
 export function isRegisteredRedirectUri(registered: string[], uri: string): boolean {

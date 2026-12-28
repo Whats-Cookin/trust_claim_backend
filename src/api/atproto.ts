@@ -71,7 +71,7 @@ export async function getAtprotoClaims(req: Request, res: Response) {
     res.json({ claims: result, count: result.length });
   } catch (err: any) {
     console.error('ATProto claims query error:', err);
-    res.status(500).json({ error: err.message || 'Internal error' });
+    res.status(500).json({ error: 'Internal error' });
   }
 }
 
@@ -96,7 +96,7 @@ export async function checkAtprotoClaim(req: Request, res: Response): Promise<vo
     res.json({ exists: !!claim, claim: claim || null });
   } catch (err: any) {
     console.error('ATProto check error:', err);
-    res.status(500).json({ error: err.message || 'Internal error' });
+    res.status(500).json({ error: 'Internal error' });
   }
 }
 
@@ -118,6 +118,6 @@ export async function triggerBackfill(req: Request, res: Response): Promise<void
     res.json({ success: true, repo, imported });
   } catch (err: any) {
     console.error('ATProto backfill error:', err);
-    res.status(500).json({ error: err.message || 'Internal error' });
+    res.status(500).json({ error: 'Internal error' });
   }
 }

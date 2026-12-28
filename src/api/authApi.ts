@@ -1,25 +1,41 @@
+import crypto from 'crypto';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { prisma } from '../lib/prisma';
 import { findUserByEmail } from '../lib/userEmail';
+import { takeOwnershipByVerifiedEmail } from '../lib/emailProof';
+import { recordProvenDid, custodialDidDocument } from '../lib/userIdentity';
 import bcrypt from 'bcryptjs';
 import { generateVerificationToken } from './linkedin/verifyProfile';
 import { AtprotoOAuth } from '../services/atprotoOAuth';
+import { requireSecret } from '../lib/secrets';
+import { normalizeAddress, issueWalletChallenge, verifyWalletChallenge } from '../lib/walletAuth';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+// Read at use: dotenv loads after module imports are evaluated.
+const ACCESS_SECRET = () => requireSecret('ACCESS_SECRET');
+// bcrypt hash of a random string, compared when no account matches.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+// Read at use: dotenv loads after module imports are evaluated.
+const REFRESH_SECRET = () => requireSecret('REFRESH_SECRET');
 
-// Generate tokens - accept number for userId and optional did
-function generateTokens(userId: number, did?: string) {
+// How the person proved who they are at sign-in. It rides in the session token so
+// anything they sign later can record what the server actually witnessed.
+export type LoginVia =
+  | 'google-oauth' | 'github-oauth' | 'linkedin-oauth' | 'bluesky-oauth'
+  | 'password' | 'ethereum-signature';
+
+function generateTokens(userId: number, via: LoginVia, did?: string) {
   const accessToken = jwt.sign(
-    { userId: userId.toString(), type: 'access', did },
-    process.env.ACCESS_SECRET || 'access-secret',
+    { userId: userId.toString(), type: 'access', did, via },
+    ACCESS_SECRET(),
     { expiresIn: '1h' },
   );
 
   const refreshToken = jwt.sign(
-    { userId: userId.toString(), type: 'refresh', did },
-    process.env.REFRESH_SECRET || 'refresh-secret',
+    { userId: userId.toString(), type: 'refresh', did, via },
+    REFRESH_SECRET(),
     { expiresIn: '7d' },
   );
 
@@ -96,16 +112,21 @@ export async function googleAuth(req: Request, res: Response): Promise<Response 
     }
 
     // Extract user info from payload
-    const { email, name, picture, sub: googleId } = payload;
+    const { name, picture, sub: googleId } = payload;
+    // Only an address Google verified can identify or link an account.
+    const email = payload.email_verified === true ? payload.email : undefined;
 
-    // Find or create user. Resolved through findUserByEmail so a person who
-    // signs in with their second address lands on the account they already have.
-    let user = await findUserByEmail(email);
+    // Find or create user: by Google id first, then through findUserByEmail so a
+    // person who signs in with their second address lands on the account they
+    // already have.
+    let user =
+      (await prisma.user.findFirst({ where: { authProviderId: googleId, authType: 'OAUTH' } })) ||
+      (await findUserByEmail(email));
 
     if (!user) {
       user = await prisma.user.create({
         data: {
-          email: email || '',
+          email: email || null,
           name: name || email?.split('@')[0] || 'User',
           authProviderId: googleId,
           authType: 'OAUTH' as const,
@@ -121,7 +142,9 @@ export async function googleAuth(req: Request, res: Response): Promise<Response 
       }
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
+    if (email) await takeOwnershipByVerifiedEmail(user, email, 'google');
+
+    const { accessToken, refreshToken } = generateTokens(user.id, 'google-oauth');
 
     return res.json({
       accessToken,
@@ -157,16 +180,17 @@ export async function login(req: Request, res: Response): Promise<Response | voi
 
     const user = await findUserByEmail(email);
 
+    // Same bcrypt work whether or not the account exists, so response time
+    // doesn't reveal which emails are registered.
+    const validPassword = await bcrypt.compare(String(password), user?.passwordHash || DUMMY_HASH);
     if (!user || !user.passwordHash) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
-
-    const validPassword = await bcrypt.compare(password, user.passwordHash);
     if (!validPassword) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
+    const { accessToken, refreshToken } = generateTokens(user.id, 'password');
 
     return res.json({
       accessToken,
@@ -214,7 +238,7 @@ export async function register(req: Request, res: Response): Promise<Response | 
       },
     });
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
+    const { accessToken, refreshToken } = generateTokens(user.id, 'password');
 
     return res.json({
       accessToken,
@@ -240,13 +264,18 @@ export async function refreshToken(req: Request, res: Response): Promise<Respons
       return res.status(400).json({ error: 'Refresh token required' });
     }
 
-    const decoded = jwt.verify(refreshToken, process.env.REFRESH_SECRET || 'refresh-secret') as any;
+    const decoded = jwt.verify(refreshToken, REFRESH_SECRET()) as any;
 
     if (decoded.type !== 'refresh') {
       return res.status(401).json({ error: 'Invalid token type' });
     }
 
-    const tokens = generateTokens(parseInt(decoded.userId));
+    // A deleted account's refresh token must not keep minting sessions.
+    const stillThere = await prisma.user.findUnique({ where: { id: parseInt(decoded.userId) }, select: { id: true } });
+    if (!stillThere) {
+      return res.status(401).json({ error: 'Invalid refresh token' });
+    }
+    const tokens = generateTokens(parseInt(decoded.userId), decoded.via, decoded.did);
     return res.json(tokens);
   } catch (error) {
     console.error('Refresh token error:', error);
@@ -352,7 +381,7 @@ export async function githubAuth(req: Request, res: Response): Promise<Response 
         if (emailsResponse.ok) {
           const emails = (await emailsResponse.json()) as any[];
           const chosen =
-            emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified) || emails[0];
+            emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified);
           if (chosen?.email) githubUser.email = chosen.email;
         } else {
           console.warn('[GitHub Auth] /user/emails returned', emailsResponse.status);
@@ -413,7 +442,13 @@ export async function githubAuth(req: Request, res: Response): Promise<Response 
       }
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
+    // GitHub only shows a verified address as the public email, and the fallback
+    // above takes only verified ones.
+    if (githubUser.email && user.email && githubUser.email.toLowerCase() === user.email.toLowerCase()) {
+      await takeOwnershipByVerifiedEmail(user, githubUser.email, 'github');
+    }
+
+    const { accessToken, refreshToken } = generateTokens(user.id, 'github-oauth');
 
     return res.json({
       accessToken,
@@ -541,7 +576,7 @@ export async function linkedinAuth(req: Request, res: Response): Promise<Respons
         
         // Extract user info from ID token
         linkedinId = idTokenPayload.sub; // This is the unique LinkedIn ID
-        email = idTokenPayload.email || null;
+        email = idTokenPayload.email_verified === true || idTokenPayload.email_verified === 'true' ? idTokenPayload.email || null : null;
         fullName = idTokenPayload.name || '';
         profilePicture = idTokenPayload.picture || null;
         
@@ -592,7 +627,7 @@ export async function linkedinAuth(req: Request, res: Response): Promise<Respons
           console.log('[LinkedIn Auth] UserInfo response:', userInfo);
           
           linkedinId = userInfo.sub;
-          email = userInfo.email || null;
+          email = userInfo.email_verified === true || userInfo.email_verified === 'true' ? userInfo.email || null : null;
           fullName = userInfo.name || '';
           profilePicture = userInfo.picture || null;
           
@@ -656,7 +691,11 @@ export async function linkedinAuth(req: Request, res: Response): Promise<Respons
       }
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
+    if (email && user.email && email.toLowerCase() === user.email.toLowerCase()) {
+      await takeOwnershipByVerifiedEmail(user, email, 'linkedin');
+    }
+
+    const { accessToken, refreshToken } = generateTokens(user.id, 'linkedin-oauth');
     
     // Generate verification token for bookmarklet
     // Don't include vanityName since we don't know it at OAuth time
@@ -690,39 +729,52 @@ export async function linkedinAuth(req: Request, res: Response): Promise<Respons
   }
 }
 
-// Wallet auth (placeholder)
+// Wallet sign-in, step 1: the one-time message the wallet must sign.
+export async function walletChallenge(req: Request, res: Response): Promise<Response | void> {
+  const address = normalizeAddress(req.body?.address);
+  if (!address) return res.status(400).json({ error: 'Wallet address required' });
+  const host = (process.env.BASE_URL || 'https://live.linkedtrust.us').replace(/^https?:\/\//, '');
+  return res.json({ message: issueWalletChallenge(address, host) });
+}
+
+// Wallet sign-in, step 2: a session only for a signature over that message.
 export async function walletAuth(req: Request, res: Response): Promise<Response | void> {
   try {
-    const { address, did } = req.body;
-
+    const address = normalizeAddress(req.body?.address);
     if (!address) {
       return res.status(400).json({ error: 'Wallet address required' });
     }
+    if (!verifyWalletChallenge(address, req.body?.message, req.body?.signature)) {
+      return res.status(401).json({ error: 'Wallet signature required', code: 'WALLET_SIGNATURE_INVALID' });
+    }
 
-    // Find or create user by wallet and optionally DID
+    // The DID comes from the proven address, never from the request body.
+    const did = `did:ethr:${address}`;
+
+    // Earlier wallet sign-ins stored the DID (any letter case) or the bare address.
     let user = await prisma.user.findFirst({
       where: {
-        authProviderId: address,
-        authType: 'PASSWORD' as const, // Using PASSWORD as a placeholder for wallet auth
+        authType: 'PASSWORD' as const, // wallet accounts use PASSWORD as their type
+        OR: [
+          { authProviderId: { equals: did, mode: 'insensitive' } },
+          { authProviderId: { equals: address, mode: 'insensitive' } },
+        ],
       },
+      orderBy: { id: 'asc' },
     });
 
     if (!user) {
-      // Store DID in the name field temporarily or as part of authProviderId
-      const displayName = did
-        ? `${address.slice(0, 6)}...${address.slice(-4)} (${did.slice(0, 15)}...)`
-        : `User ${address.slice(0, 6)}...${address.slice(-4)}`;
-
       user = await prisma.user.create({
         data: {
-          authProviderId: did || address, // Prefer DID if available
-          name: displayName,
-          authType: 'PASSWORD' as const, // Using PASSWORD as a placeholder for wallet auth
+          authProviderId: did,
+          name: `${address.slice(0, 6)}...${address.slice(-4)}`,
+          authType: 'PASSWORD' as const,
         },
       });
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id, did);
+    await recordProvenDid(user.id, did, 'ethereum');
+    const { accessToken, refreshToken } = generateTokens(user.id, 'ethereum-signature', did);
 
     return res.json({
       accessToken,
@@ -730,7 +782,7 @@ export async function walletAuth(req: Request, res: Response): Promise<Response 
       user: {
         id: user.id,
         walletAddress: address,
-        did: did || undefined,
+        did,
         name: user.name,
       },
     });
@@ -754,26 +806,8 @@ export async function atprotoAuthorize(req: Request, res: Response): Promise<voi
       return;
     }
 
-    // Try to restore an existing OAuth session before redirecting to Bluesky
-    const existing = await AtprotoOAuth.tryRestore(handle);
-    if (existing) {
-      // Session still valid — find the user and issue tokens directly
-      const user = await prisma.user.findFirst({
-        where: { authProviderId: existing.did, authType: 'OAUTH' },
-      });
-
-      if (user) {
-        const { accessToken, refreshToken } = generateTokens(user.id, existing.did);
-        const baseUrl = process.env.BASE_URL || 'https://dev.linkedtrust.us';
-        const redirectUrl = new URL('/login', baseUrl);
-        redirectUrl.searchParams.set('accessToken', accessToken);
-        redirectUrl.searchParams.set('refreshToken', refreshToken);
-
-        res.json({ url: redirectUrl.toString(), restored: true });
-        return;
-      }
-    }
-
+    // Always send the person through Bluesky. A stored server-side session proves
+    // nothing about who is asking: knowing a handle must never yield its account.
     // Login grants the narrow claim-write scope up front (only com.linkedclaims.claim,
     // never Bluesky posts) so claim publishing works without a mid-claim step-up.
     const url = await AtprotoOAuth.authorize(handle, { skipEmail });
@@ -802,7 +836,8 @@ export async function atprotoCallback(req: Request, res: Response): Promise<void
     if (!user) {
       // Check if handle-based email exists
       const syntheticEmail = `${result.handle}@atproto.local`;
-      const emailToStore = result.email || syntheticEmail;
+      const confirmed = result.email && result.emailConfirmed && !(await findUserByEmail(result.email));
+      const emailToStore = confirmed ? result.email! : syntheticEmail;
 
       user = await prisma.user.create({
         data: {
@@ -819,9 +854,8 @@ export async function atprotoCallback(req: Request, res: Response): Promise<void
       if (result.displayName && result.displayName !== user.name) {
         updateData.name = result.displayName;
       }
-      if (result.email && result.email !== user.email) {
-        updateData.email = result.email;
-      }
+      // The address is never replaced from the PDS: a self-hosted PDS can report
+      // any email, and the account's address is what other apps match on.
 
       if (Object.keys(updateData).length > 0) {
         await prisma.user.update({
@@ -831,13 +865,18 @@ export async function atprotoCallback(req: Request, res: Response): Promise<void
       }
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id, result.did);
+    if (result.email && result.emailConfirmed && user.email && result.email.toLowerCase() === user.email.toLowerCase()) {
+      await takeOwnershipByVerifiedEmail(user, result.email, 'bluesky');
+    }
+
+    await recordProvenDid(user.id, result.did, 'bluesky');
+    const { accessToken, refreshToken } = generateTokens(user.id, 'bluesky-oauth', result.did);
 
     // Redirect back to frontend with tokens
     const baseUrl = process.env.BASE_URL || 'https://dev.linkedtrust.us';
     const redirectUrl = new URL('/login', baseUrl);
-    redirectUrl.searchParams.set('accessToken', accessToken);
-    redirectUrl.searchParams.set('refreshToken', refreshToken);
+    // Fragment, not query: a fragment never reaches a server log or a Referer header.
+    redirectUrl.hash = new URLSearchParams({ accessToken, refreshToken }).toString();
 
     res.redirect(redirectUrl.toString());
   } catch (error: any) {
@@ -846,4 +885,15 @@ export async function atprotoCallback(req: Request, res: Response): Promise<void
     const baseUrl = process.env.BASE_URL || 'https://dev.linkedtrust.us';
     res.redirect(`${baseUrl}/login?error=atproto_auth_failed`);
   }
+}
+
+// GET /u/:id/did.json — the DID document for a custodial did:web user.
+export async function custodialDid(req: Request, res: Response): Promise<Response | void> {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: 'not found' });
+  const doc = await custodialDidDocument(id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  res.setHeader('Content-Type', 'application/did+json');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  return res.send(JSON.stringify(doc));
 }

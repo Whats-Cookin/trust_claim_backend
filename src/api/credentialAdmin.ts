@@ -3,6 +3,7 @@ import { AuthRequest } from '../lib/auth';
 import { prisma } from '../lib/prisma';
 // Use crypto.randomUUID() instead of uuid package
 import crypto from 'crypto';
+import { resolveTrustSignal } from '../lib/oidc';
 
 // Admin endpoint to create a credential for assignment
 export async function createCredentialForAssignment(req: AuthRequest, res: Response): Promise<Response | void> {
@@ -24,8 +25,12 @@ export async function createCredentialForAssignment(req: AuthRequest, res: Respo
       return res.status(401).json({ error: 'Authentication required' });
     }
 
-    // TODO: Check if user is admin or has issuer privileges
-    // For now, any authenticated user can create
+    // Minting badges under our domain is for trust roots only: a root-signed
+    // capability claim names the people who may issue.
+    const signal = await resolveTrustSignal(Number(userId));
+    if (!(signal as any).isRoot) {
+      return res.status(403).json({ error: 'Only trust-root issuers can create credentials here' });
+    }
 
     // Generate credential ID
     const credentialId = `urn:uuid:${crypto.randomUUID()}`;

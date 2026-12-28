@@ -28,6 +28,9 @@ function makeToken(): string {
   return out;
 }
 
+export function hashInviteToken(token: string): string {
+  return hashToken(token);
+}
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }

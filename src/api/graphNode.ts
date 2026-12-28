@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { boundedLimit, boundedPage } from '../lib/paging';
 
 /**
  * Helper function to check if a CLAIM node is attested (referenced as object of another claim).
@@ -107,14 +108,14 @@ export async function expandNode(req: Request, res: Response): Promise<Response 
           include: {
             endNode: true,
           },
-          take: Number(limit),
+          take: boundedLimit(limit),
           orderBy: { id: 'desc' }
         },
         edgesTo: {
           include: {
             startNode: true,
           },
-          take: Number(limit),
+          take: boundedLimit(limit),
           orderBy: { id: 'desc' }
         }
       }
@@ -172,8 +173,8 @@ export async function searchNodes(req: Request, res: Response): Promise<Response
     const searchTerm = decodeURIComponent(search.toString());
     
     const nodes = await prisma.node.findMany({
-      skip: (Number(page) - 1) * Number(limit),
-      take: Number(limit),
+      skip: (boundedPage(page) - 1) * boundedLimit(limit),
+      take: boundedLimit(limit),
       where: {
         OR: [
           { name: { contains: searchTerm, mode: 'insensitive' } },

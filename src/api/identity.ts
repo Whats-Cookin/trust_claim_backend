@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { userIdToUri } from '../lib/validators';
+import { userIssuerAliases } from '../lib/userIdentity';
+import { publicErrorDetail } from '../lib/publicError';
 
 /**
  * Relationship types that indicate identity equivalence.
@@ -43,52 +45,71 @@ export function buildIdentityLinkWhereClause(uriField: 'subject' | 'object', uri
   };
 }
 
+// Every way a LinkedTrust account has been written as an issuer over the years.
+function issuerForms(issuerId: string): string[] {
+  const m = /^(?:user:|https?:\/\/[^/]+\/users?\/)(\d+)$/.exec(issuerId);
+  if (!m) return [issuerId];
+  const id = m[1];
+  return [`user:${id}`, ...['https://live.linkedtrust.us', 'https://linkedtrust.us', 'http://trustclaims.whatscookin.us']
+    .flatMap((base) => [`${base}/user/${id}`, `${base}/users/${id}`])];
+}
+
 /**
- * Helper function to find all linked subjects via identity-equivalent claims (transitive closure)
- * Performs bidirectional graph traversal to find all URIs connected via SAME_AS or equivalent relationships.
- *
- * Recognizes:
- * - claim="SAME_AS" (legacy)
- * - claim="RELATED_TO" with aspect="relationship:same-as" (new)
+ * Which identity links count.
+ *  - 'attested': the issuer is one side of the link (you can say "this is also me",
+ *    not "these two strangers are the same"), or the server verified a sign-in.
+ *  - 'verified': only links the server wrote after a sign-in proved the account
+ *    (howKnown VERIFIED_LOGIN; the public claim API cannot set it).
  */
-export async function findLinkedSubjects(uri: string): Promise<Set<string>> {
-  const linkedSubjects = new Set<string>();
-  linkedSubjects.add(uri); // Start with the original URI
+export type LinkStrength = 'attested' | 'verified';
 
+function linkCounts(c: { subject: string; object: string | null; issuerId: string | null; howKnown: string | null }, strength: LinkStrength): boolean {
+  if (!c.issuerId) return false;
+  if (c.howKnown === 'VERIFIED_LOGIN') return true;
+  if (strength === 'verified') return false;
+  const forms = issuerForms(c.issuerId);
+  return forms.includes(c.subject) || (!!c.object && forms.includes(c.object));
+}
+
+const MAX_LINK_DEPTH = 3;
+const MAX_LINKED = 50;
+
+/**
+ * All URIs linked to `uri` by identity-equivalent claims (SAME_AS, or RELATED_TO
+ * with aspect relationship:same-as), both directions, bounded in depth and size.
+ */
+export async function findLinkedSubjects(uri: string, strength: LinkStrength = 'attested'): Promise<Set<string>> {
+  const linkedSubjects = new Set<string>([uri]);
   const visited = new Set<string>();
-  const toVisit = [uri];
+  let frontier = [uri];
+  const select = { subject: true, object: true, issuerId: true, howKnown: true } as const;
 
-  while (toVisit.length > 0) {
-    const currentUri = toVisit.pop()!;
-    if (visited.has(currentUri)) continue;
-    visited.add(currentUri);
+  for (let depth = 0; depth < MAX_LINK_DEPTH && frontier.length && linkedSubjects.size < MAX_LINKED; depth++) {
+    const next: string[] = [];
+    for (const currentUri of frontier) {
+      if (visited.has(currentUri)) continue;
+      visited.add(currentUri);
 
-    // Find identity-equivalent claims where this URI is the subject
-    const subjectClaims = await prisma.claim.findMany({
-      where: buildIdentityLinkWhereClause('subject', currentUri),
-      select: { object: true },
-    });
+      const [subjectClaims, objectClaims] = await Promise.all([
+        prisma.claim.findMany({ where: buildIdentityLinkWhereClause('subject', currentUri), select, take: MAX_LINKED }),
+        prisma.claim.findMany({ where: buildIdentityLinkWhereClause('object', currentUri), select, take: MAX_LINKED }),
+      ]);
 
-    // Find identity-equivalent claims where this URI is the object
-    const objectClaims = await prisma.claim.findMany({
-      where: buildIdentityLinkWhereClause('object', currentUri),
-      select: { subject: true },
-    });
-
-    // Add all found URIs to our set and to visit list
-    for (const claim of subjectClaims) {
-      if (claim.object && !visited.has(claim.object)) {
-        linkedSubjects.add(claim.object);
-        toVisit.push(claim.object);
+      for (const c of subjectClaims) {
+        if (c.object && linkCounts(c, strength) && !linkedSubjects.has(c.object)) {
+          linkedSubjects.add(c.object);
+          next.push(c.object);
+        }
       }
-    }
-
-    for (const claim of objectClaims) {
-      if (!visited.has(claim.subject)) {
-        linkedSubjects.add(claim.subject);
-        toVisit.push(claim.subject);
+      for (const c of objectClaims) {
+        if (linkCounts(c, strength) && !linkedSubjects.has(c.subject)) {
+          linkedSubjects.add(c.subject);
+          next.push(c.subject);
+        }
       }
+      if (linkedSubjects.size >= MAX_LINKED) break;
     }
+    frontier = next;
   }
 
   return linkedSubjects;
@@ -135,7 +156,7 @@ export async function getLinkedSubjects(req: Request, res: Response): Promise<Re
     return res.status(500).json({
       success: false,
       error: 'Failed to find linked subjects',
-      details: error instanceof Error ? error.message : String(error),
+      details: publicErrorDetail(error),
       timestamp: new Date().toISOString()
     });
   }
@@ -189,7 +210,7 @@ export async function checkLinkedIdentities(req: Request, res: Response): Promis
     return res.status(500).json({
       success: false,
       error: 'Failed to check linked identities',
-      details: error instanceof Error ? error.message : String(error),
+      details: publicErrorDetail(error),
       timestamp: new Date().toISOString()
     });
   }
@@ -246,13 +267,16 @@ export async function checkIsMe(req: AuthRequest, res: Response): Promise<Respon
     console.log('User DID:', userDid || 'none');
 
     // Find all subjects linked to the user's URI
-    const userSubjects = await findLinkedSubjects(userUri);
+    // Ownership needs proof: only links a verified sign-in produced count here.
+    const userSubjects = await findLinkedSubjects(userUri, 'verified');
 
-    // If user has a DID, also find subjects linked to the DID
-    // This handles wallet-authenticated users whose DID may have SAME_AS claims
-    if (userDid) {
-      const didSubjects = await findLinkedSubjects(userDid);
-      didSubjects.forEach(s => userSubjects.add(s));
+    // Also every other issuer form of this account (its DID, older URIs).
+    const identities = new Set<string>(await userIssuerAliases(Number(userId)));
+    if (userDid) identities.add(userDid);
+    identities.delete(userUri);
+    for (const id of identities) {
+      const linked = await findLinkedSubjects(id, 'verified');
+      linked.forEach(s => userSubjects.add(s));
     }
 
     const isMe = userSubjects.has(subjectUri);
@@ -278,7 +302,7 @@ export async function checkIsMe(req: AuthRequest, res: Response): Promise<Respon
     return res.status(500).json({
       success: false,
       error: 'Failed to check identity ownership',
-      details: error instanceof Error ? error.message : String(error),
+      details: publicErrorDetail(error),
       timestamp: new Date().toISOString()
     });
   }

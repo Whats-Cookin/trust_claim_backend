@@ -1,10 +1,11 @@
+// Load .env before any module reads process.env at import time.
+import 'dotenv/config';
 import express, { RequestHandler } from 'express';
 import cors from 'cors';
 import morgan from 'morgan';
 import helmet from 'helmet';
 import compression from 'compression';
 import dotenv from 'dotenv';
-import path from 'path';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './lib/swagger';
 import { initializeServerKeys, getServerPublicKey } from './lib/crypto';
@@ -14,7 +15,7 @@ import { AtprotoIndexer } from './services/atprotoIndexer';
 dotenv.config();
 
 // Import middleware
-import { verifyToken, optionalToken } from './lib/auth';
+import { verifyToken, optionalToken, AuthRequest } from './lib/auth';
 
 // Import API routes
 import * as claimsApi from './api/claims';
@@ -22,12 +23,14 @@ import * as credentialsApi from './api/credentials';
 import * as credentialAdminApi from './api/credentialAdmin';
 import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
-import { rateLimit } from './lib/rateLimit';
+import { rateLimit, clientIp } from './lib/rateLimit';
 import * as myClaimsApi from './api/myClaims';
 import * as graphApi from './api/graph';
 import * as feedApi from './api/feed';
 import * as reportApi from './api/report';
 import * as authApi from './api/authApi';
+import * as trustApi from './api/trust';
+import { requireWriteTrust } from './lib/trustScore';
 import * as oidcApi from './api/oidcApi';
 import * as internalOidcApi from './api/internalOidcApi';
 import { internalOnly } from './lib/internalOnly';
@@ -74,12 +77,16 @@ app.use(cors({
   credentials: false
 }));
 app.use(compression() as unknown as RequestHandler);
-app.use(morgan('combined'));
+// Request log without secrets: tokens and codes in a query string or Referer are
+// replaced before the line is written.
+const SECRET_PARAMS = /((?:access_token|accessToken|refreshToken|refresh_token|id_token|code|token|invite)=)[^&#\s]+/g;
+morgan.token('safe-url', (req: express.Request) => (req.originalUrl || req.url).replace(SECRET_PARAMS, '$1[redacted]'));
+morgan.token('safe-referrer', (req: express.Request) => String(req.headers.referer || req.headers.referrer || '-').replace(SECRET_PARAMS, '$1[redacted]'));
+app.use(morgan(':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":safe-referrer" ":user-agent"'));
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve uploaded images
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 // Swagger documentation with error handling
 try {
@@ -114,31 +121,29 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Debug route - REMOVE IN PRODUCTION
-app.get('/debug/routes', (_req, res) => {
-  const routes: any[] = [];
-  app._router.stack.forEach((middleware: any) => {
-    if (middleware.route) {
-      routes.push({
-        path: middleware.route.path,
-        methods: Object.keys(middleware.route.methods)
-      });
-    }
-  });
-  res.json({ routes: routes.filter(r => r.path.includes('auth')) });
-});
-
 // API Routes
 
 // Auth endpoints
 console.log('AUTH API:', Object.keys(authApi));
 console.log('Has googleAuth?', typeof authApi.googleAuth);
+// Sign-in and signup: a budget per address, against password guessing and
+// account farming.
+const authLimit = rateLimit({ name: 'auth', max: 30, windowMs: 10 * 60 * 1000 });
+const signupLimit = rateLimit({ name: 'signup', max: 5, windowMs: 60 * 60 * 1000 });
+app.use(['/auth/login', '/auth/google', '/auth/github', '/auth/linkedin', '/auth/wallet', '/auth/refresh_token', '/oauth/token'], (req, res, next) =>
+  req.method === 'POST' ? authLimit(req, res, next) : next());
 app.post('/auth/login', authApi.login);
-app.post('/auth/signup', authApi.register);  // 'signup' maps to 'register'
+app.post('/auth/signup', signupLimit, authApi.register);  // 'signup' maps to 'register'
 app.post('/auth/refresh_token', authApi.refreshToken);
 app.post('/auth/google', authApi.googleAuth);
 app.post('/auth/github', authApi.githubAuth);
 app.post('/auth/linkedin', authApi.linkedinAuth);
+app.post('/auth/wallet/challenge', authApi.walletChallenge);
+app.get('/u/:id/did.json', authApi.custodialDid);
+// Trust: your score, and proving a domain (allowed at any score: it builds trust).
+app.get('/api/trust/me', verifyToken, trustApi.getMyTrust);
+app.post('/api/trust/domains', verifyToken, rateLimit({ name: 'domain-proof', max: 20, windowMs: 60 * 60 * 1000 }), trustApi.startDomainProof);
+app.post('/api/trust/domains/verify', verifyToken, rateLimit({ name: 'domain-verify', max: 30, windowMs: 60 * 60 * 1000 }), trustApi.verifyDomainProof);
 app.post('/auth/wallet', authApi.walletAuth);
 
 // ATProto (Bluesky) OAuth
@@ -169,18 +174,27 @@ app.post('/api/linkedin/verify-profile', verifyLinkedInProfile);
 app.post('/api/linkedin/verify-age', verifyLinkedInAge);
 
 // GitHub verification endpoints
-app.post('/api/github/verify-profile', verifyGitHubProfile);
+app.post('/api/github/verify-profile', verifyToken, verifyGitHubProfile);
 
 // Legacy claim endpoints (v3 compatibility)
-app.post('/api/claim', verifyToken, legacyClaimsApi.createClaimV3);          // LEGACY: Create one claim (v3 format)
-app.post('/api/claim/v2', verifyToken, (legacyClaimsApi.createClaimV3WithImages[0] as RequestHandler), (legacyClaimsApi.createClaimV3WithImages[1] as RequestHandler));
+app.post('/api/claim', verifyToken, requireWriteTrust, legacyClaimsApi.createClaimV3);          // LEGACY: Create one claim (v3 format)
+app.post('/api/claim/v2', verifyToken, requireWriteTrust, (legacyClaimsApi.createClaimV3WithImages[0] as RequestHandler), (legacyClaimsApi.createClaimV3WithImages[1] as RequestHandler));
 app.get('/api/claim/:id', legacyClaimsApi.getClaimV3);
 app.get('/api/claim', legacyClaimsApi.getClaimsV3);
 
 // Modern v4 endpoints
 // Claims endpoints
-app.post('/api/v4/claims', optionalToken, claimsApi.createClaim);
-app.post('/api/claims', optionalToken, claimsApi.createClaim);     // MODERN: Create one claim (v4 format, auth optional)
+// Claim writes: anonymous callers get a small budget per address; signed-in
+// people and partner servers a larger one (per person, per server address).
+const anonClaimLimit = rateLimit({ name: 'claim-anon', max: 10, windowMs: 60 * 60 * 1000 });
+const knownClaimLimit = rateLimit({
+  name: 'claim-known', max: 120, windowMs: 60 * 60 * 1000,
+  key: (req) => ((req as AuthRequest).user?.id ? `u:${(req as AuthRequest).user!.id}` : `ip:${clientIp(req)}`),
+});
+const claimWriteLimit: RequestHandler = (req, res, next) =>
+  (req as AuthRequest).user?.id || req.headers['x-lt-client-id'] ? knownClaimLimit(req, res, next) : anonClaimLimit(req, res, next);
+app.post('/api/v4/claims', optionalToken, claimWriteLimit, claimsApi.createClaim);
+app.post('/api/claims', optionalToken, claimWriteLimit, claimsApi.createClaim);     // MODERN: Create one claim (v4 format, auth optional)
 app.get('/api/v4/claims/:id', claimsApi.getClaim);
 app.get('/api/claims/:id', claimsApi.getClaim);
 app.delete('/api/v4/claims/:id', optionalToken, claimsApi.deleteClaim);
@@ -194,8 +208,8 @@ app.get('/api/identity/linked', identityApi.checkLinkedIdentities);      // Chec
 app.get('/api/identity/is-me', verifyToken, identityApi.checkIsMe);      // Check if subjectUri is linked to logged-in user
 
 // Credentials endpoints
-app.post('/api/v4/credentials', verifyToken, credentialsApi.submitCredential);
-app.post('/api/credentials', verifyToken, credentialsApi.submitCredential);
+app.post('/api/v4/credentials', verifyToken, requireWriteTrust, credentialsApi.submitCredential);
+app.post('/api/credentials', verifyToken, requireWriteTrust, credentialsApi.submitCredential);
 // Query endpoint MUST come before :uri(*) route to avoid path capture
 app.get('/api/v4/credentials', credentialsApi.queryCredentials);
 app.get('/api/credentials', credentialsApi.queryCredentials);
@@ -212,10 +226,9 @@ const inviteWriteLimit = rateLimit({
   name: 'invite-write',
   max: 60,
   windowMs: 10 * 60 * 1000,
-  key: (req) => (req.headers['x-lt-client-id'] as string | undefined)?.trim()
-    || (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0].trim()
-    || req.ip
-    || 'unknown'
+  // A partner sends from one server address, so the address is its budget; an
+  // unverified client-id header must not mint fresh buckets.
+  key: (req) => clientIp(req)
 });
 // Reading an invite is one page load; the ceiling is here to stop token guessing.
 const inviteReadLimit = rateLimit({ name: 'invite-read', max: 120, windowMs: 10 * 60 * 1000 });
@@ -235,7 +248,7 @@ app.post('/api/testimonial-requests/:token/responded', inviteWriteLimit, testimo
 
 // Credential offer (magic link) endpoints - public, token is the auth
 app.get('/api/credential-offers/:token', credentialOffersApi.getOffer);
-app.post('/api/credential-offers/:token/claim', credentialOffersApi.claimOffer);
+app.post('/api/credential-offers/:token/claim', rateLimit({ name: 'offer-claim', max: 20, windowMs: 10 * 60 * 1000 }), credentialOffersApi.claimOffer);
 
 // Graph endpoints - claim-based exploration
 app.get('/api/claim_graph/:claimId', graphApi.getClaimGraph);  // Main graph endpoint
@@ -268,8 +281,8 @@ app.get('/api/feed/trending', feedApi.getTrending);
 // Report endpoints
 app.get('/api/v4/reports/claim/:claimId', reportApi.getClaimReport);
 app.get('/api/reports/claim/:claimId', reportApi.getClaimReport);
-app.post('/api/v4/reports/claim/:claimId/validate', verifyToken, reportApi.submitValidation);
-app.post('/api/reports/claim/:claimId/validate', verifyToken, reportApi.submitValidation);
+app.post('/api/v4/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, reportApi.submitValidation);
+app.post('/api/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, reportApi.submitValidation);
 app.get('/api/v4/reports/entity/:uri(*)', reportApi.getEntityReport);
 app.get('/api/reports/entity/:uri(*)', reportApi.getEntityReport);
 
@@ -283,7 +296,11 @@ app.get('/api/keys/server', (_req, res) => {
 });
 
 // Video upload endpoint
-app.post('/api/video/upload', optionalToken, videoApi.videoUploadMiddleware, videoApi.uploadVideo);
+const videoUploadLimit = rateLimit({
+  name: 'video-upload', max: 10, windowMs: 60 * 60 * 1000,
+  key: (req) => ((req as AuthRequest).user?.id ? `u:${(req as AuthRequest).user!.id}` : `ip:${clientIp(req)}`),
+});
+app.post('/api/video/upload', optionalToken, videoUploadLimit, videoApi.videoUploadMiddleware, videoApi.uploadVideo);
 
 // Badge image endpoint (PNG for email embedding)
 app.get('/api/badge-image/:claimId', badgeApi.getBadgeImage);
@@ -295,7 +312,7 @@ app.get('/api/share/:claimId', shareApi.getSharePage);
 // ATProto indexer endpoints
 app.get('/api/atproto/claims', atprotoApi.getAtprotoClaims);
 app.get('/api/atproto/check', atprotoApi.checkAtprotoClaim);
-app.post('/api/atproto/backfill', atprotoApi.triggerBackfill);
+app.post('/api/atproto/backfill', internalOnly, atprotoApi.triggerBackfill);
 
 // Error handling middleware
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

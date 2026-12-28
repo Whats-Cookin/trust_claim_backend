@@ -1,13 +1,15 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
+import { boundedLimit, boundedPage } from '../lib/paging';
+import { heldClaimIds, NOT_HELD_SQL } from '../lib/claimHolds';
 
 // Get feed entries
 export async function getFeed(req: Request, res: Response) {
   try {
     const { page = 1, limit = 50, filter, query, search } = req.query;
-    const pageNum = Number(page);
-    const limitNum = Number(limit);
+    const pageNum = boundedPage(page);
+    const limitNum = boundedLimit(limit);
     const searchTerm = ((query || search) as string)?.trim();
     
     let claims: any[];
@@ -41,6 +43,7 @@ export async function getFeed(req: Request, res: Response) {
             c.aspect ILIKE ${searchQuery}
           )
           ${Prisma.raw(filterCondition)}
+          ${Prisma.raw(NOT_HELD_SQL)}
         GROUP BY c.id
         ORDER BY c.id DESC, c."effectiveDate" DESC
         LIMIT ${limitNum}
@@ -89,6 +92,7 @@ export async function getFeed(req: Request, res: Response) {
       }
       
       // Get claims with their edges
+      where.id = { notIn: await heldClaimIds() };
       claims = await prisma.claim.findMany({
         where,
         orderBy: { effectiveDate: 'desc' },
@@ -169,6 +173,7 @@ export async function getFeed(req: Request, res: Response) {
             c.aspect ILIKE ${searchQuery}
           )
           ${Prisma.raw(filterCondition)}
+          ${Prisma.raw(NOT_HELD_SQL)}
       `;
       total = Number(countResult[0].count);
     } else {
@@ -195,8 +200,8 @@ export async function getFeedByEntityType(req: Request, res: Response) {
   try {
     const { entityType } = req.params;
     const { page = 1, limit = 50 } = req.query;
-    const pageNum = Number(page);
-    const limitNum = Number(limit);
+    const pageNum = boundedPage(page);
+    const limitNum = boundedLimit(limit);
     
     // Get URIs for this entity type
     const entities = await prisma.uriEntity.findMany({
@@ -213,7 +218,8 @@ export async function getFeedByEntityType(req: Request, res: Response) {
           { subject: { in: uris } },
           { object: { in: uris } }
         ],
-        effectiveDate: { not: null }
+        effectiveDate: { not: null },
+        id: { notIn: await heldClaimIds() }
       },
       orderBy: { effectiveDate: 'desc' },
       skip: (pageNum - 1) * limitNum,

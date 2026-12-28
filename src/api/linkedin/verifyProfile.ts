@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../../lib/prisma';
+import { requireSecret } from '../../lib/secrets';
 
 /**
  * Generates a short-lived verification token for bookmarklet authentication
@@ -33,7 +34,7 @@ export function generateVerificationToken(
   // Token expires in 1 hour
   return jwt.sign(
     payload,
-    process.env.VERIFICATION_SECRET || 'verification-secret-key',
+    requireSecret('VERIFICATION_SECRET'),
     { expiresIn: '1h' }
   );
 }
@@ -53,7 +54,7 @@ function verifyVerificationToken(token: string): {
   try {
     const decoded = jwt.verify(
       token,
-      process.env.VERIFICATION_SECRET || 'verification-secret-key'
+      requireSecret('VERIFICATION_SECRET')
     ) as any;
     
     return {
@@ -204,6 +205,15 @@ export async function verifyLinkedInProfile(req: Request, res: Response): Promis
     
     const vanityName = vanityMatch[1];
     const platformUri = `https://linkedin.com/in/${vanityName}`;
+
+    // LinkedIn sign-in proves the LinkedIn member id, not the /in/ name. When the
+    // token carries the name it must match; otherwise the URL is only what the
+    // person told us, and the claims say so instead of VERIFIED_LOGIN.
+    if (tokenData.vanityName && tokenData.vanityName.toLowerCase() !== vanityName.toLowerCase()) {
+      return res.status(403).json({ error: 'Profile URL does not match the LinkedIn account you signed in with' });
+    }
+    const urlHowKnown = tokenData.vanityName ? ('VERIFIED_LOGIN' as const) : ('FIRST_HAND' as const);
+    const urlConfidence = tokenData.vanityName ? 1.0 : 0.5;
     
     console.log('[LinkedIn Verify] Extracted vanity name:', vanityName);
     
@@ -259,8 +269,8 @@ export async function verifyLinkedInProfile(req: Request, res: Response): Promis
                 claim: 'SAME_AS',
                 object: primarySubject,
                 statement: 'LinkedIn account linked to primary profile',
-                howKnown: 'VERIFIED_LOGIN' as const,
-                confidence: 1.0,
+                howKnown: urlHowKnown,
+                confidence: urlConfidence,
                 issuerId: `user:${user.id}`,
                 issuerIdType: 'URL' as const,
                 effectiveDate: new Date().toISOString()
@@ -284,8 +294,8 @@ export async function verifyLinkedInProfile(req: Request, res: Response): Promis
                 claim: 'SAME_AS',
                 object: platformUri,
                 statement: 'Primary profile linked to LinkedIn account',
-                howKnown: 'VERIFIED_LOGIN' as const,
-                confidence: 1.0,
+                howKnown: urlHowKnown,
+                confidence: urlConfidence,
                 issuerId: `user:${user.id}`,
                 issuerIdType: 'URL' as const,
                 effectiveDate: new Date().toISOString()
@@ -333,8 +343,8 @@ export async function verifyLinkedInProfile(req: Request, res: Response): Promis
             claim: 'HAS_ACCOUNT',
             object: `linkedin:${vanityName}`,
             statement: user.name ? `${user.name}'s LinkedIn account` : 'Verified LinkedIn account ownership',
-            howKnown: 'VERIFIED_LOGIN' as const,
-            confidence: 1.0,
+            howKnown: urlHowKnown,
+            confidence: urlConfidence,
             sourceURI: platformUri,
             issuerId: `user:${user.id}`,
             issuerIdType: 'URL' as const,

@@ -409,3 +409,30 @@ model TestimonialRequest {
   @@index([claimId])
   @@map("testimonial_requests")
 }
+
+// An email address a sign-in provider (or a confirmation link) proved belongs to
+// the user. OIDC `email_verified` is true only for an address recorded here.
+model UserEmailProof {
+  id         Int      @id @default(autoincrement())
+  userId     Int      @map("user_id")
+  email      String   @unique
+  method     String
+  verifiedAt DateTime @default(now()) @map("verified_at")
+
+  @@index([userId])
+  @@map("user_email_proofs")
+}
+
+// The DID a user issues claims as: did:plc (Bluesky sign-in), did:ethr (wallet
+// signature), or a custodial did:web:live.linkedtrust.us:u:<id> whose ed25519 key
+// is stored encrypted under LT_CUSTODY_KEY.
+model UserDid {
+  userId              Int      @id @map("user_id")
+  did                 String   @unique
+  kind                String
+  publicKeyMultibase  String?  @map("public_key_multibase")
+  encryptedPrivateKey String?  @map("encrypted_private_key")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@map("user_dids")
+}

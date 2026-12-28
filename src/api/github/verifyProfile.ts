@@ -1,4 +1,5 @@
-import { Request, Response } from 'express';
+import { AuthRequest } from '../../lib/auth';
+import { Response } from 'express';
 import { prisma } from '../../lib/prisma';
 
 /**
@@ -95,28 +96,34 @@ function generateProfileUrl(slug: string, profileBaseUrl: string): string {
  * Endpoint to verify GitHub profile and create/get profile URL
  * Similar to LinkedIn's verifyProfile but for GitHub OAuth flow
  */
-export async function verifyGitHubProfile(req: Request, res: Response): Promise<Response | void> {
+export async function verifyGitHubProfile(req: AuthRequest, res: Response): Promise<Response | void> {
   try {
-    const { 
-      username,
-      userId,
-      name,
-      email,
-      profileBaseUrl
-    } = req.body;
-    
-    console.log('[GitHub Verify] Request:', { 
-      username,
-      userId,
-      name,
-      email: email ? 'provided' : 'not provided'
-    });
-    
-    // Verify we have required data
-    if (!username || !userId || !profileBaseUrl) {
-      return res.status(400).json({ error: 'Username, userId, and profile base URL required' });
+    const { name, email, profileBaseUrl } = req.body;
+
+    // The person and the GitHub account both come from what was proven: the
+    // session names the user, and the GitHub id stored at GitHub sign-in names the
+    // account. Nothing in the request body can choose either.
+    if (!req.user?.id) {
+      return res.status(401).json({ error: 'Sign in required' });
     }
-    
+    const userId = String(req.user.id);
+    if (!profileBaseUrl) {
+      return res.status(400).json({ error: 'Profile base URL required' });
+    }
+    const signedIn = await prisma.user.findUnique({ where: { id: parseInt(userId) } });
+    if (!signedIn || signedIn.authType !== 'GITHUB' || !/^\d+$/.test(signedIn.authProviderId || '')) {
+      return res.status(403).json({ error: 'Sign in with GitHub to verify a GitHub profile' });
+    }
+    const gh = await fetch(`https://api.github.com/user/${signedIn.authProviderId}`, {
+      headers: { 'User-Agent': 'linkedtrust', Accept: 'application/vnd.github+json' },
+    });
+    if (!gh.ok) {
+      return res.status(502).json({ error: 'Could not read the GitHub account' });
+    }
+    const username: string = ((await gh.json()) as { login: string }).login;
+
+    console.log('[GitHub Verify] Request:', { username, userId, name, email: email ? 'provided' : 'not provided' });
+
     const platformUri = `https://github.com/${username}`;
     
     // Get user data

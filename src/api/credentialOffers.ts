@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
-import { signClaimWithServerKey } from '../lib/crypto';
+import { signWitnessedClaim } from '../lib/claimSigning';
 import { EntityDetector } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 
@@ -112,7 +112,13 @@ export async function claimOffer(req: Request, res: Response): Promise<Response 
 
     let proof: string | null = null;
     try {
-      proof = await signClaimWithServerKey(claimData, 'api-token');
+      // The server witnessed only that someone held the link emailed to the
+      // recipient; the subject they attached it to is their own statement.
+      proof = await signWitnessedClaim(claimData, {
+        actor: offer.recipientEmail ? `mailto:${offer.recipientEmail}` : 'anonymous',
+        via: offer.recipientEmail ? 'magic-link' : 'none',
+        onBehalfOf: offer.issuerOrgUri || undefined,
+      });
     } catch (error) {
       console.error('Warning: failed to sign offer claim with server key:', error);
     }

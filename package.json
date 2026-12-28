@@ -18,6 +18,8 @@
     "@atproto-labs/simple-store-memory": "^0.1.4",
     "@atproto/api": "^0.19.4",
     "@atproto/oauth-client-node": "^0.3.17",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0",
     "@prisma/client": "^5.7.0",
     "@resvg/resvg-js": "^2.6.2",
     "aws-sdk": "^2.1503.0",

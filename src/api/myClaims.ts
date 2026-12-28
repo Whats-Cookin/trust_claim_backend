@@ -1,18 +1,19 @@
 import { Response } from 'express';
 import { prisma } from '../lib/prisma';
-import { userIdToUri } from '../lib/validators';
+import { userIssuerAliases } from '../lib/userIdentity';
 import { AuthRequest } from '../lib/auth';
 
 // GET /api/my/claims — everything this signed-in user has issued, newest first.
 // Backs the "your recommendations" view, where they can also delete.
 export async function getMyClaims(req: AuthRequest, res: Response): Promise<Response | void> {
   try {
-    const issuerUri = userIdToUri(req.user?.id);
-    if (!issuerUri) return res.status(401).json({ error: 'Not signed in' });
+    if (!req.user?.id) return res.status(401).json({ error: 'Not signed in' });
+    // A person's claims carry their DID now and older issuer forms before that.
+    const issuers = await userIssuerAliases(Number(req.user.id));
 
     const take = Math.min(Number(req.query.limit) || 50, 200);
     const claims = await prisma.claim.findMany({
-      where: { issuerId: issuerUri },
+      where: { issuerId: { in: issuers } },
       orderBy: { id: 'desc' },
       take
     });

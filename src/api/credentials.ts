@@ -96,6 +96,15 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
       }
     });
     
+    // Replacing removes someone's credential, so it is allowed only for credentials
+    // this account submitted.
+    const submittedByCaller = async (credentialId: string): Promise<boolean> => {
+      const rows = await prisma.$queryRaw<{ user_id: number }[]>`
+        SELECT user_id FROM credential_submitters WHERE credential_id = ${credentialId}
+      `;
+      return rows.length === 1 && String(rows[0].user_id) === String(req.user?.id);
+    };
+
     // Check for existing credential by subject FIRST (for talent app - one credential per person)
     // This needs to happen before the existing check since the credential ID might be different
     if (replaceBySubject === true && actualCredential.credentialSubject?.id) {
@@ -108,6 +117,11 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
         WHERE "credentialSubject"->>'id' = ${subjectId}
       `;
 
+      for (const cred of existingBySubject) {
+        if (!(await submittedByCaller(cred.id))) {
+          return res.status(403).json({ error: 'A credential for this subject was submitted by another account', code: 'REPLACE_FORBIDDEN' });
+        }
+      }
       if (existingBySubject.length > 0) {
         console.log(`Found ${existingBySubject.length} existing credentials for subject, deleting...`);
         for (const cred of existingBySubject) {
@@ -128,6 +142,9 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
     const stillExists = existing ? await prisma.credential.findUnique({ where: { id: existing.id } }) : null;
 
     if (stillExists) {
+      if (replace === true && !(await submittedByCaller(stillExists.id))) {
+        return res.status(403).json({ error: 'This credential was submitted by another account', code: 'REPLACE_FORBIDDEN' });
+      }
       if (replace === true) {
         // Delete existing credential and its UriEntity, then proceed to create new
         console.log(`Replace flag set - deleting existing credential ${stillExists.id}`);
@@ -187,6 +204,11 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
         sameAs: fullMetadata
       }
     });
+    await prisma.$executeRaw`
+      INSERT INTO credential_submitters (credential_id, user_id)
+      VALUES (${credentialUri}, ${parseInt(String(req.user?.id))})
+      ON CONFLICT (credential_id) DO UPDATE SET user_id = EXCLUDED.user_id
+    `;
     
     // Register as entity
     await prisma.uriEntity.create({
@@ -286,6 +308,26 @@ async function _extractClaimsFromCredential(credential: any, userId: string) {
 */
 
 // Query credentials with flexible filtering
+// Recipient email addresses are not public: a mailto: subject is masked and the
+// bookkeeping fields that name who it was created for or claimed by are dropped.
+function maskEmail(v: string): string {
+  return v.replace(/^(mailto:)?([^@\s]{1})[^@\s]*@/i, (_m, p = '', first) => `${p}${first}***@`);
+}
+function publicCredential<T extends Record<string, any>>(c: T): T {
+  const out: any = { ...c };
+  if (out.credentialSubject && typeof out.credentialSubject === 'object') {
+    const subj = { ...out.credentialSubject };
+    if (typeof subj.id === 'string' && /^mailto:|@/.test(subj.id)) subj.id = maskEmail(subj.id);
+    if (typeof subj.email === 'string') subj.email = maskEmail(subj.email);
+    out.credentialSubject = subj;
+  }
+  if (out.sameAs && typeof out.sameAs === 'object' && !Array.isArray(out.sameAs)) {
+    const { createdFor: _cf, claimedBy: _cb, ...rest } = out.sameAs;
+    out.sameAs = rest;
+  }
+  return out;
+}
+
 export async function queryCredentials(req: Request, res: Response): Promise<Response | void> {
   try {
     const {
@@ -390,7 +432,7 @@ export async function queryCredentials(req: Request, res: Response): Promise<Res
     ]);
 
     return res.json({
-      credentials,
+      credentials: credentials.map(publicCredential),
       total,
       limit: limitNum,
       offset: offsetNum,
@@ -438,7 +480,7 @@ export async function getCredential(req: Request, res: Response): Promise<Respon
       }
     });
     
-    res.json({ credential, relatedClaims: claims });
+    res.json({ credential: publicCredential(credential), relatedClaims: claims });
   } catch (error) {
     console.error('Error fetching credential:', error);
     res.status(500).json({ error: 'Failed to fetch credential' });

@@ -4,13 +4,20 @@ import { AuthRequest } from '../lib/auth';
 import { EntityDetector } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 import { AtprotoPublisher } from '../services/atprotoPublisher';
-import { signClaimWithServerKey } from '../lib/crypto';
+import { signWitnessedClaim, WitnessVia } from '../lib/claimSigning';
+import { userIssuerDid, userIssuerAliases } from '../lib/userIdentity';
+import { verifiedClientSigner } from '../lib/clientProof';
+import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
+import { hashInviteToken } from './testimonialRequests';
+import { heldClaimIds } from '../lib/claimHolds';
 import { isValidUri, userIdToUri } from '../lib/validators';
 import { findLinkedSubjects } from './identity';
-import { getVerifiedClientIssuer } from '../lib/clientAuth';
+import { getVerifiedClient, getVerifiedClientIssuer } from '../lib/clientAuth';
 // File system imports removed - images now stored in database
 import crypto from 'crypto';
 import AWS from 'aws-sdk';
+import { boundedLimit, boundedPage } from '../lib/paging';
+import { publicErrorDetail } from '../lib/publicError';
 
 // S3-compatible (Backblaze B2) client for image uploads — mirrors src/api/video/upload.ts
 // so images land in the same bucket as videos instead of being inlined into the DB.
@@ -38,8 +45,17 @@ function imageStorageCdnUrl(): string {
 }
 const IMAGE_EXT: Record<string, string> = {
   'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/gif': 'gif',
-  'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/avif': 'avif'
+  'image/webp': 'webp', 'image/avif': 'avif'
 };
+// SVG and anything else that a browser can run as a page is not an image here.
+
+// A video URL is accepted only if it points at our own storage: /api/video/upload
+// returns exactly such a URL. Anything else would make the badge renderer fetch
+// arbitrary hosts, and /api/images/:id redirect to them.
+function isOwnMediaUrl(url: string): boolean {
+  const cdn = (process.env.LT_STORAGE_CDN_URL || '').replace(/\/+$/, '');
+  return !!cdn && url.startsWith(cdn + '/') && !/[\s\\]/.test(url);
+}
 
 
 /**
@@ -468,7 +484,7 @@ function validateRequestBody(body: any): { isValid: boolean; errors: string[]; v
 
 // Credentials must not reach the log file. A client's secret arrives on every
 // server-to-server claim post, and the log is world-readable and unrotated.
-const SECRET_HEADERS = ['x-lt-client-secret', 'authorization', 'cookie', 'x-api-key'];
+const SECRET_HEADERS = ['x-lt-client-secret', 'x-lt-internal-key', 'authorization', 'cookie', 'x-api-key'];
 function redactSecrets(headers: Record<string, any>): Record<string, any> {
   const out: Record<string, any> = { ...headers };
   for (const h of SECRET_HEADERS) {
@@ -512,7 +528,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     console.log('================================');
   }
   
-  console.log('User context:', JSON.stringify(req.user, null, 2));
+  console.log('User context:', req.user ? { id: req.user.id, via: req.user.via } : null);
   console.log('============================================');
 
   try {
@@ -635,7 +651,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       console.log('⚠️ Unexpected fields received (will be ignored):', Object.keys(otherFields));
     }
     
-    const userId = req.user?.id || req.body.issuerId;
+    // Only a session names a user. A body `issuerId` names nobody until a
+    // signature proves it (see the client proof check below).
+    const userId = req.user?.id;
     console.log('Processing claim for userId:', userId);
 
     // Convert user ID to proper URI format
@@ -644,19 +662,19 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       console.warn('userId is not a valid URI and cannot be converted:', userId);
     }
 
-    // Issuer attribution precedence:
-    //   1. authenticated user (their id -> URI; later a custodial/Bluesky DID)
-    //   2. verified API-key client (e.g. workers.vc) — used when NO user is signed in
-    //   3. self-asserted body issuerId (legacy fallback)
-    // Resolve BOTH identities the caller may have proven, so the replace/delete gate
-    // below can accept either. Attribution itself is unchanged: a signed-in user wins,
-    // and the client issuer is used for attribution ONLY when nobody is signed in.
-    const verifiedClientIssuer = await getVerifiedClientIssuer(req);
-    const attributionClientIssuer = req.user?.id ? null : verifiedClientIssuer;
-    const resolvedIssuerId =
-      (req.user?.id ? userIdUri : null) || attributionClientIssuer || clientIssuerId || userIdUri || null;
-    const resolvedIssuerIdType =
-      resolvedIssuerId && resolvedIssuerId.startsWith('did:') ? 'DID' : (clientIssuerIdType || 'URL');
+    // Issuer attribution, from what the request proved:
+    //   1. a signed-in user -> their DID (Bluesky did:plc, wallet did:ethr, or a
+    //      custodial did:web we create for them)
+    //   2. a verified API-key client (e.g. workers.vc), when nobody is signed in
+    //   3. a wallet signature over this exact claim (checked further down)
+    //   otherwise no issuer: the claim is anonymous, and says so.
+    const signedInId = userId ? Number(userId) : null;
+    const userDid = signedInId ? await userIssuerDid(signedInId) : null;
+    const verifiedClient = await getVerifiedClient(req);
+    const verifiedClientIssuer = verifiedClient?.issuerUri ?? null;
+    const attributionClientIssuer = signedInId ? null : verifiedClientIssuer;
+    const resolvedIssuerId = userDid || attributionClientIssuer || null;
+    const resolvedIssuerIdType: 'DID' | 'URL' = resolvedIssuerId && resolvedIssuerId.startsWith('did:') ? 'DID' : 'URL';
     if (attributionClientIssuer) {
       console.log('Attributing claim to verified client issuer:', attributionClientIssuer);
     }
@@ -665,18 +683,11 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       return res.status(400).json({ error: "Subject and claim are required" });
     }
 
-    // Determine auth method based on how the user authenticated
-    let authMethod: "google-oauth" | "password" | "api-token";
-    if (req.user?.email && req.user?.email.includes("@")) {
-      // If we have an email, likely OAuth (could be Google or other OAuth provider)
-      authMethod = "google-oauth";
-    } else if (req.user?.id) {
-      // If we have a user ID but no email, likely password auth
-      authMethod = "password";
-    } else {
-      // Otherwise, it's an API token
-      authMethod = "api-token";
-    }
+    // How the issuer proved who they are, as the server saw it.
+    const LOGIN_VIAS: WitnessVia[] = ['google-oauth', 'github-oauth', 'linkedin-oauth', 'bluesky-oauth', 'password', 'ethereum-signature'];
+    const via: WitnessVia = signedInId
+      ? (LOGIN_VIAS.includes(req.user?.via as WitnessVia) ? (req.user!.via as WitnessVia) : 'none')
+      : attributionClientIssuer ? 'client-key' : 'none';
 
     // Prepare claim data
     const claimData = {
@@ -684,7 +695,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       claim,
       object: object || null,
       sourceURI: sourceURI || userIdUri || null,
-      howKnown: howKnown || 'FIRST_HAND',
+      // VERIFIED_LOGIN means the server saw a sign-in prove the account; a caller
+      // can't assert that about itself, so here it is recorded as first-hand.
+      howKnown: howKnown === 'VERIFIED_LOGIN' ? 'FIRST_HAND' : (howKnown || 'FIRST_HAND'),
       confidence: confidence !== undefined ? Number(confidence) : 1.0,
       statement: statement || null,
       // A name typed by someone with no account. It says who is speaking; it
@@ -696,7 +709,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       amt: amt !== undefined ? Number(amt) : null,
       unit: unit || null,
       issuerId: resolvedIssuerId,
-      issuerIdType: resolvedIssuerIdType,
+      issuerIdType: resolvedIssuerIdType as 'DID' | 'URL',
       effectiveDate: (() => {
         if (!effectiveDate) return new Date();
         const d = new Date(effectiveDate);
@@ -714,9 +727,61 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // and/or a valid client secret. Replace/delete accepts any of them, so an app acting
     // on behalf of a signed-in user can still amend what that app itself issued.
     const verifiedIssuers = [
-      req.user?.id ? userIdUri : null,
+      ...(signedInId ? await userIssuerAliases(signedInId) : []),
       verifiedClientIssuer
     ].filter((v): v is string => Boolean(v));
+
+    // A wallet signature sent with an anonymous claim makes the signer the issuer,
+    // but only if it verifies over exactly the fields that were signed.
+    let keptClientProof: string | null = null;
+    if (!resolvedIssuerId && clientProof) {
+      const signedFields = { subject, claim, object, statement, effectiveDate, sourceURI, howKnown, confidence, aspect, stars, score, amt, unit };
+      const signer = verifiedClientSigner(signedFields, clientProof);
+      if (signer) {
+        claimData.issuerId = signer;
+        claimData.issuerIdType = 'DID';
+        keptClientProof = typeof clientProof === 'string' ? clientProof : JSON.stringify(clientProof);
+        verifiedIssuers.push(signer);
+      } else {
+        console.warn('Discarding a client proof that does not verify; issuer claimed:', String(clientIssuerId || '').slice(0, 100));
+      }
+    }
+
+    // ---- Trust gate ------------------------------------------------------------
+    //  - signed in: arbitrary claims need a trust score at the threshold; below it,
+    //    only claims linking accounts to yourself (how a new person builds trust).
+    //  - partner client key with nobody signed in: accepted, but held out of public
+    //    listings until the partner (or a trusted person) validates it.
+    //  - anonymous: only a reply to an invite or to a trusted person's request.
+    let holdReason: string | null = null;
+    if (signedInId) {
+      const trust = await trustScore(signedInId);
+      const aliases = await userIssuerAliases(signedInId);
+      if (!trust.canWrite && !isCredibilityClaim(claim, subject, object, aliases) && !(await anonymousAnswerAllowed(req.body, subject))) {
+        return res.status(403).json({
+          success: false,
+          code: 'TRUST_TOO_LOW',
+          error: 'Your account does not have enough trust to post this yet.',
+          message: 'Your account does not have enough trust to post this yet.',
+          score: trust.score,
+          threshold: trust.threshold,
+          next: trust.next,
+        });
+      }
+    } else if (attributionClientIssuer) {
+      if (claim !== 'VALIDATES') holdReason = 'partner-unvalidated';
+    } else {
+      const answer = await anonymousAnswerAllowed(req.body, subject);
+      if (!answer) {
+        return res.status(403).json({
+          success: false,
+          code: 'SIGN_IN_REQUIRED',
+          error: 'Sign in to post this.',
+          message: 'Sign in to post this.',
+        });
+      }
+      if (keptClientProof) holdReason = 'wallet-signed-anonymous';
+    }
 
     let replacedClaimId: number | null = null;
     // On replace, the old claim's media rows are re-pointed to the new claim.
@@ -811,23 +876,20 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       if (!hasNewImages || !hasNewVideo) carryMediaFromClaimId = replaceTarget.id;
     }
 
-    // Use client-provided proof if available, otherwise try server signing
-    let proof = clientProof || null;
-
+    // A verified wallet proof is kept as is; everything else is signed as witnessed.
+    let proof: string | null = keptClientProof;
     if (!proof) {
-      // Only try server signing if no client proof was provided
       try {
-        proof = await signClaimWithServerKey(claimData, authMethod);
-        console.log("Claim signed by server for user:", userId);
+        proof = await signWitnessedClaim(
+          claimData,
+          {
+            actor: userDid || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
+            via: keptClientProof ? 'ethereum-signature' : via,
+          },
+          signedInId ?? undefined
+        );
       } catch (error) {
-        console.error("Warning: Failed to sign claim with server key:", error);
-        // Continue without proof - claim creation should not fail
-      }
-    } else {
-      console.log("Using client-provided proof from:", clientIssuerId);
-      // Store the proof as a JSON string if it's an object
-      if (typeof proof === "object") {
-        proof = JSON.stringify(proof);
+        console.error("Warning: Failed to sign claim:", error);
       }
     }
 
@@ -952,7 +1014,10 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             
             // Upload to Backblaze B2 (same bucket as videos) instead of inlining base64 in the DB.
             const contentType = imageData.contentType || 'image/jpeg';
-            const ext = IMAGE_EXT[contentType] || 'bin';
+            const ext = IMAGE_EXT[contentType];
+            if (!ext) {
+              throw new Error(`Unsupported image type: ${contentType}`);
+            }
             const userSeg = (userIdUri || 'anonymous').replace(/[^a-zA-Z0-9]/g, '_');
             const key = `images/${userSeg}/${Date.now()}_${crypto.randomBytes(8).toString('hex')}.${ext}`;
             let imageUrl: string;
@@ -1028,7 +1093,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     }
 
     // Process videoUrl if provided (uploaded separately via /api/video/upload)
-    if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0) {
+    if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0 && !isOwnMediaUrl(videoUrl.trim())) {
+      console.warn('Ignoring video URL outside our storage:', videoUrl.slice(0, 200));
+    } else if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0) {
       console.log('Processing video URL:', videoUrl);
       try {
         // Generate a simple signature for the video URL
@@ -1077,7 +1144,18 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     });
 
 // Still fine to run the heavy pipeline in background
-     PipelineTrigger.processClaim(newClaim.id, subjectEntityType).catch(console.error);
+     if (holdReason) {
+       await prisma.$executeRaw`
+         INSERT INTO claim_holds (claim_id, reason, client_id) VALUES (${newClaim.id}, ${holdReason}, ${verifiedClient?.clientId ?? null})
+         ON CONFLICT (claim_id) DO NOTHING
+       `;
+     } else {
+       PipelineTrigger.processClaim(newClaim.id, subjectEntityType).catch(console.error);
+     }
+     // A validation by the partner that sent a held claim, or by a trusted person, releases it.
+     if (claim === 'VALIDATES') {
+       await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, !!signedInId).catch(console.error);
+     }
      AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
     // Include image records in response
     const response: any = {
@@ -1122,9 +1200,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const errorResponse = {
       success: false,
       error: 'Failed to create claim',
-      details: error instanceof Error ? error.message : String(error),
-      timestamp: new Date().toISOString(),
-      receivedData: req.body
+      details: publicErrorDetail(error),
+      timestamp: new Date().toISOString()
     };
     
     console.log('Error response being sent:', JSON.stringify(errorResponse, null, 2));
@@ -1157,7 +1234,7 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
     // Same rule as replace: accept ANY identity the caller actually proved.
     const verifiedClientIssuer = await getVerifiedClientIssuer(req);
     const verifiedIssuers = [
-      userId ? userIdToUri(userId) : null,
+      ...(userId ? await userIssuerAliases(Number(userId)) : []),
       verifiedClientIssuer
     ].filter((v): v is string => Boolean(v));
 
@@ -1261,7 +1338,7 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     const errorResponse = {
       success: false,
       error: 'Failed to fetch claim',
-      details: error instanceof Error ? error.message : String(error),
+      details: publicErrorDetail(error),
       timestamp: new Date().toISOString(),
       requestParams: req.params
     };
@@ -1283,8 +1360,8 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     const { page = 1, limit = 50, includeLinked = 'true', depth = '1' } = req.query;
 
     // Validate query parameters
-    const pageNum = Number(page);
-    const limitNum = Number(limit);
+    const pageNum = boundedPage(page);
+    const limitNum = boundedLimit(limit);
     const depthNum = Number(depth);
     
     if (isNaN(pageNum) || pageNum < 1) {
@@ -1359,6 +1436,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     console.log(`Querying claims for ${subjectsToQuery.length} subjects with pagination (page: ${pageNum}, limit: ${limitNum})...`);
     const claims = await prisma.claim.findMany({
       where: {
+        id: { notIn: await heldClaimIds() },
         subject: { in: subjectsToQuery },
       },
 
@@ -1504,7 +1582,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     const errorResponse = {
       success: false,
       error: 'Failed to fetch claims',
-      details: error instanceof Error ? error.message : String(error),
+      details: publicErrorDetail(error),
       timestamp: new Date().toISOString(),
       requestParams: req.params,
       requestQuery: req.query
@@ -1513,4 +1591,34 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     console.log('Error response being sent:', JSON.stringify(errorResponse, null, 2));
     return res.status(500).json(errorResponse);
   }
+}
+
+
+// An anonymous claim is allowed only as an answer someone trusted asked for:
+//  - a testimonial invite (its token, for the invite's own subject), or
+//  - a reply about a claim whose issuer is trusted enough to post (the
+//    /endorse/:claimId request pages).
+async function anonymousAnswerAllowed(body: any, subject: string): Promise<boolean> {
+  const token = typeof body?.inviteToken === 'string' ? body.inviteToken.trim() : '';
+  if (token) {
+    const invite = await prisma.testimonialRequest.findUnique({ where: { tokenHash: hashInviteToken(token) } });
+    if (invite && invite.subjectUri === subject && (!invite.expiresAt || invite.expiresAt > new Date())) return true;
+  }
+  const m = /\/claims\/(\d+)\/?$/.exec(subject || '');
+  if (m) {
+    const target = await prisma.claim.findUnique({ where: { id: Number(m[1]) }, select: { issuerId: true } });
+    const owner = await userIdFromIssuer(target?.issuerId ?? null);
+    if (owner && (await trustScore(owner)).canWrite) return true;
+  }
+  return false;
+}
+
+async function releaseHeldClaim(subject: string, clientId: string | null, byTrustedUser: boolean): Promise<void> {
+  const m = /\/claims\/(\d+)\/?$/.exec(subject || '');
+  if (!m) return;
+  const id = Number(m[1]);
+  const released = byTrustedUser
+    ? await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${id}`
+    : await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${id} AND client_id = ${clientId}`;
+  if (released) PipelineTrigger.processClaim(id).catch(console.error);
 }
