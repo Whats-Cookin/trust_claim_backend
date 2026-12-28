@@ -10,8 +10,9 @@ import { serverDid, userIssuerDid, userIssuerAliases } from '../lib/userIdentity
 import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
+import { numberIn } from '../lib/addresses';
 import { heldClaimIds } from '../lib/claimHolds';
-import { askedExposure, databaseFor, filePass, isPrivate, passFor, privateClaimId } from '../lib/exposure';
+import { askedExposure, databaseFor, filePass, GONE_OUT, greyClaim, isPrivate, ownPrivateClaim, passFor, privateClaimId } from '../lib/exposure';
 import { keepClosed } from '../lib/closedFiles';
 import { isClosed } from '../lib/shown';
 import { attachVideo, isDrawnName, isLetter, isOwnMediaUrl, isPhotoOrVideo } from '../lib/media';
@@ -514,8 +515,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     return res.status(400).json({ success: false, error: 'exposure is PUBLIC or PRIVATE' });
   }
   let exposure: Exposure = asked;
-  // The log says nothing of what is in a private claim.
-  const inLog = exposure === 'PUBLIC' ? console.log : () => undefined;
+  // The log says nothing of what is in a private claim, or in what takes the place of a claim that can be one.
+  const inLog = exposure === 'PUBLIC' && !req.body?.replaceClaimId ? console.log : () => undefined;
   console.log('=== POST /api/claims - Request received ===');
   console.log('Request headers:', JSON.stringify(redactSecrets(req.headers), null, 2));
   console.log('Request body summary:', {
@@ -704,6 +705,11 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     if (!subject || !claim) {
       return res.status(400).json({ error: "Subject and claim are required" });
     }
+    // Only the signer of an answer speaks from its signer's address, by the routes for answers. Refused for any
+    // number: were it saved, or not, by whether the same is there, it would tell what a private answer says.
+    if (!req.answering && typeof sourceURI === 'string' && sourceURI === signerUri(numberIn(sourceURI))) {
+      return res.status(403).json({ success: false, error: 'sourceURI is the signer of another claim', code: 'NOT_THE_SIGNER' });
+    }
 
     // How the issuer proved who they are, as the server saw it.
     const LOGIN_VIAS: WitnessVia[] = ['google-oauth', 'github-oauth', 'linkedin-oauth', 'bluesky-oauth', 'password', 'ethereum-signature'];
@@ -839,6 +845,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const hasNewImages = Array.isArray(images) && images.length > 0;
     const hasNewVideo = typeof videoUrl === 'string' && videoUrl.trim().length > 0;
 
+    // The signer's own private claim of the same words, when there is one.
+    let saidInPrivate: Awaited<ReturnType<typeof ownPrivateClaim>> = null;
     // Determine the claim to replace (delete + recreate), if any.
     let replaceTarget: { id: number; issuerId: string | null; exposure?: Exposure } | null = corrects;
 
@@ -876,22 +884,27 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         },
         select: { id: true, issuerId: true, createdAt: true, subject: true, claim: true }
       });
-      if (exactDuplicate) {
+      saidInPrivate = exactDuplicate ? null : await ownPrivateClaim(verifiedIssuers, claimData);
+      const existing = exactDuplicate ?? saidInPrivate;
+      if (existing) {
         if (wantsReplace) {
-          replaceTarget = { id: exactDuplicate.id, issuerId: exactDuplicate.issuerId };
+          replaceTarget = { id: existing.id, issuerId: existing.issuerId };
         } else {
           return res.status(409).json({
             success: false,
             error: 'Duplicate claim exists',
             code: 'DUPLICATE_CLAIM',
             existingClaim: {
-              id: exactDuplicate.id,
-              createdAt: exactDuplicate.createdAt,
-              subject: exactDuplicate.subject,
-              claim: exactDuplicate.claim,
-              issuerId: exactDuplicate.issuerId
+              id: existing.id,
+              createdAt: existing.createdAt,
+              subject: existing.subject,
+              claim: existing.claim,
+              issuerId: existing.issuerId,
+              ...(saidInPrivate && { exposure: saidInPrivate.exposure })
             },
-            hint: 'Re-POST with replaceClaimId set to this id (or replace: true) to delete the existing claim and create a new one. Claims are immutable.',
+            hint: saidInPrivate
+              ? `You said this in a private claim. Re-POST with replace: true to delete that one and say it with exposure ${exposure}.`
+              : 'Re-POST with replaceClaimId set to this id (or replace: true) to delete the existing claim and create a new one. Claims are immutable.',
             duplicateKey: {
               subject: claimData.subject,
               issuerId: claimData.issuerId,
@@ -919,11 +932,12 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // forward. Media is NEVER deleted either way.
       if (!hasNewImages || !hasNewVideo) carryMediaFromClaimId = replaceTarget.id;
     }
-    // A public claim is on other networks by now, so what takes its place is public too. A private one stays private.
+    // A public claim is on other networks by now, so what takes its place is public too. A private one that is
+    // edited stays private. One that is said again, in the same words, is as it is said now.
     if (isPrivate(replaceTarget)) {
       exposure = replaceTarget!.exposure!;
-    } else if (replaceTarget && exposure !== 'PUBLIC') {
-      return res.status(409).json({ success: false, error: 'A public claim can’t be made private: it has already gone out.', code: 'ALREADY_PUBLIC' });
+    } else if (replaceTarget && !saidInPrivate && exposure !== 'PUBLIC') {
+      return res.status(409).json({ success: false, error: GONE_OUT, code: 'ALREADY_PUBLIC' });
     }
 
     const hidden = exposure !== 'PUBLIC';
@@ -1034,6 +1048,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         const saved = answerId && !corrects
           ? await prisma.requestAnswer.findFirst({ where: { signerKeyHash: answering!.signerKeyHash, addsTo: null } })
           : null;
+        if (saved && hidden && !(await greyClaim(saved.claimId))) return res.status(409).json({ success: false, error: GONE_OUT, code: 'ALREADY_PUBLIC' });
         if (saved) return res.status(200).json({ success: true, claim: { id: saved.claimId } });
         const dup = await inside.claim.findFirst({
           where: {
@@ -1232,7 +1247,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
        await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, signerIsTrusted).catch(console.error);
      }
      // The signer of a held answer signed in, and has trust: they stand behind their own words.
-     if (answering?.addsTo && answering.sawSignIn && signerIsTrusted && !hidden) {
+     if (answering?.addsTo && answering.sawSignIn && signerIsTrusted) {
        await releaseAnswer(answering.addsTo).catch(console.error);
      }
      if (!heldAnswer && !hidden) AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
@@ -1371,17 +1386,20 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     console.log('Fetching claim with ID:', claimId);
     
     const db = await databaseFor(req, claimId);
-    const claim = await db.claim.findUnique({
-      where: { id: claimId },
-      include: {
-        edges: {
-          include: {
-            startNode: true,
-            endNode: true,
+    const [claim, images] = await Promise.all([
+      db.claim.findUnique({
+        where: { id: claimId },
+        include: {
+          edges: {
+            include: {
+              startNode: true,
+              endNode: true,
+            },
           },
         },
-      },
-    });
+      }),
+      db.image.findMany({ where: { claimId } }),
+    ]);
 
     if (!claim) {
       console.log('Claim not found with ID:', claimId);
@@ -1392,13 +1410,6 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
         claimId
       });
     }
-    
-    console.log('Claim found, fetching associated images...');
-    
-    // Get associated images
-    const images = await db.image.findMany({
-      where: { claimId: claim.id }
-    });
     
     console.log(`Found ${images.length} images for claim ${claimId}`);
     
@@ -1520,26 +1531,25 @@ export async function getClaimsBySubject(req: Request, res: Response) {
 
     // Get claims for all linked subjects
     console.log(`Querying claims for ${subjectsToQuery.length} subjects with pagination (page: ${pageNum}, limit: ${limitNum})...`);
-    const claims = await prisma.claim.findMany({
-      where: {
-        id: { notIn: await heldClaimIds() },
-        subject: { in: subjectsToQuery },
-      },
-
-      orderBy: { effectiveDate: 'desc' },
-      skip: (pageNum - 1) * limitNum,
-      take: limitNum,
-
-      include: {
-        edges: {
-          include: {
-            startNode: true,
-            endNode: true,
+    const where = { id: { notIn: await heldClaimIds() }, subject: { in: subjectsToQuery } };
+    const [claims, total] = await Promise.all([
+      prisma.claim.findMany({
+        where,
+        orderBy: { effectiveDate: 'desc' },
+        skip: (pageNum - 1) * limitNum,
+        take: limitNum,
+        include: {
+          edges: {
+            include: {
+              startNode: true,
+              endNode: true,
+            },
           },
         },
-      },
-    });
-    
+      }),
+      prisma.claim.count({ where }),
+    ]);
+
     console.log(`Found ${claims.length} claims`);
     
     // Get images for all claims
@@ -1614,12 +1624,6 @@ export async function getClaimsBySubject(req: Request, res: Response) {
         return acc;
       }, {} as Record<number, any[]>);
     }
-
-    // Get total count for all subjects
-    console.log('Getting total count...');
-    const total = await prisma.claim.count({
-      where: { id: { notIn: await heldClaimIds() }, subject: { in: subjectsToQuery } }
-    });
 
     const response = {
       success: true,

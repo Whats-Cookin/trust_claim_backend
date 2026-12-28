@@ -9,7 +9,7 @@ import { NextFunction, Request, Response } from 'express';
 import type { Exposure, Image, TestimonialRequest } from '@prisma/client';
 import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
-import { askedExposure, databaseFor, greyClaim, isPrivate, privateAnswersTo, publicAnswersTo } from '../lib/exposure';
+import { askedExposure, databaseFor, GONE_OUT, greyClaim, isPrivate, privateAnswersTo, publicAnswersTo } from '../lib/exposure';
 import { GREY_NAME, isClosed } from '../lib/shown';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
@@ -318,6 +318,7 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
 
   // The same send, tried again after its reply was lost.
   const saved = await prisma.requestAnswer.findFirst({ where: { signerKeyHash, addsTo: null } });
+  if (saved && hidden && !(await greyClaim(saved.claimId))) return res.status(409).json({ error: GONE_OUT });
   if (saved) return res.json({ success: true, claim: { id: saved.claimId } });
 
   // They signed what their page showed; the asker may have put their link right since.
@@ -428,7 +429,6 @@ async function ownAnswer(req: Request) {
 }
 /** A file of ours, uploaded for a claim of this kind. */
 const isUpload = (url: unknown, hidden: boolean): url is string => typeof url === 'string' && (hidden ? isClosed(url) : isOwnMediaUrl(url));
-const GONE_OUT = 'A public claim can’t be made private: it has already gone out.';
 const NOT_SIGNER = 'Only the person who signed this can add to it';
 
 /** Why a claim is held out of public listings, or null. */
@@ -503,6 +503,10 @@ export async function prepareAddition(req: AuthRequest, res: Response, next: Nex
   const own = await ownAnswer(req);
   if (!own) return res.status(403).json({ error: NOT_SIGNER });
   const { answer, claim, db, exposure } = own;
+  // It is as public as the answer it goes on.
+  const asked = askedExposure(req.body);
+  if (!asked) return res.status(400).json({ error: 'exposure is PUBLIC or PRIVATE' });
+  if (asked !== 'PUBLIC' && !isPrivate(claim)) return res.status(409).json({ error: 'What you add to a public claim is public too. Nothing was added.' });
   const { videoUrl, drawnName, link, signIn, email, code } = req.body || {};
   // The address stays out of everything after this line, the log included.
   req.body = {};

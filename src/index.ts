@@ -39,7 +39,7 @@ import { requireWriteTrust } from './lib/trustScore';
 import * as oidcApi from './api/oidcApi';
 import * as internalOidcApi from './api/internalOidcApi';
 import { internalOnly } from './lib/internalOnly';
-import { atTheDoor, publicOnly } from './lib/exposure';
+import { atTheDoor, heedExposure, publicOnly } from './lib/exposure';
 import * as imagesApi from './api/images';
 import * as identityApi from './api/identity';
 import * as legacyClaimsApi from './api/legacyClaims';
@@ -91,6 +91,7 @@ morgan.token('safe-referrer', (req: express.Request) => String(req.headers.refer
 app.use(morgan(':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":safe-referrer" ":user-agent"'));
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use(heedExposure);
 
 // Serve uploaded images
 
@@ -171,7 +172,7 @@ app.post('/oauth/bind-invite', oidcApi.bindInvite);
 // reachable through the public front proxy. See src/lib/internalOnly.ts.
 app.get('/internal/oidc/clients', internalOnly, internalOidcApi.listClients);
 app.post('/internal/oidc/clients', internalOnly, internalOidcApi.createClient);
-app.post('/internal/claims', internalOnly, publicOnly, (req, res, next) => { requestViewsApi.prepareServerClaim(req as AuthRequest, res, next).catch(next); }, claimsApi.createClaim);
+app.post('/internal/claims', internalOnly, (req, res, next) => { requestViewsApi.prepareServerClaim(req as AuthRequest, res, next).catch(next); }, claimsApi.createClaim);
 app.patch('/internal/oidc/clients/:clientId', internalOnly, internalOidcApi.updateClient);
 app.post('/internal/oidc/clients/:clientId/rotate-secret', internalOnly, internalOidcApi.rotateSecret);
 app.delete('/internal/oidc/clients/:clientId', internalOnly, internalOidcApi.deleteClient);
@@ -184,7 +185,7 @@ app.post('/api/linkedin/verify-age', verifyLinkedInAge);
 app.post('/api/github/verify-profile', verifyToken, verifyGitHubProfile);
 
 // Legacy claim endpoints (v3 compatibility)
-app.post('/api/claim', verifyToken, requireWriteTrust, publicOnly, legacyClaimsApi.createClaimV3);          // LEGACY: Create one claim (v3 format)
+app.post('/api/claim', verifyToken, requireWriteTrust, legacyClaimsApi.createClaimV3);          // LEGACY: Create one claim (v3 format)
 app.post('/api/claim/v2', verifyToken, requireWriteTrust, (legacyClaimsApi.createClaimV3WithImages[0] as RequestHandler), publicOnly, (legacyClaimsApi.createClaimV3WithImages[1] as RequestHandler));
 app.get('/api/claim/:id', atTheDoor, legacyClaimsApi.getClaimV3);
 app.get('/api/claim', legacyClaimsApi.getClaimsV3);
@@ -217,8 +218,8 @@ app.get('/api/identity/linked', identityApi.checkLinkedIdentities);      // Chec
 app.get('/api/identity/is-me', verifyToken, identityApi.checkIsMe);      // Check if subjectUri is linked to logged-in user
 
 // Credentials endpoints
-app.post('/api/v4/credentials', verifyToken, requireWriteTrust, publicOnly, credentialsApi.submitCredential);
-app.post('/api/credentials', verifyToken, requireWriteTrust, publicOnly, credentialsApi.submitCredential);
+app.post('/api/v4/credentials', verifyToken, requireWriteTrust, credentialsApi.submitCredential);
+app.post('/api/credentials', verifyToken, requireWriteTrust, credentialsApi.submitCredential);
 // Query endpoint MUST come before :uri(*) route to avoid path capture
 app.get('/api/v4/credentials', credentialsApi.queryCredentials);
 app.get('/api/credentials', credentialsApi.queryCredentials);
@@ -226,7 +227,7 @@ app.get('/api/v4/credentials/:uri(*)', credentialsApi.getCredential);
 app.get('/api/credentials/:uri(*)', credentialsApi.getCredential);
 
 // Credential admin endpoints
-app.post('/api/credentials/admin/create', verifyToken, publicOnly, credentialAdminApi.createCredentialForAssignment);
+app.post('/api/credentials/admin/create', verifyToken, credentialAdminApi.createCredentialForAssignment);
 app.get('/api/credentials/templates', credentialAdminApi.getCredentialTemplates);
 
 // A partner site creates every one of its invites from one server address, so
@@ -286,9 +287,9 @@ const vouchLimit = rateLimit({ name: 'vouch', max: 20, windowMs: HOUR });
 // A letter's file comes in only from the asker who holds the key, a few times an hour.
 const documentLimit = rateLimit({ name: 'letter-file', max: 20, windowMs: HOUR, key: (req) => req.params.token });
 const documentAddressLimit = rateLimit({ name: 'letter-file-address', max: 200, windowMs: HOUR });
-app.post('/api/testimonial-requests/:token/unsigned', optionalToken, answerLimit, publicOnly, failSafe(requestViewsApi.prepareUnsigned), claimsApi.createClaim);
-app.post('/api/claims/:id/vouch', optionalToken, vouchLimit, publicOnly, failSafe(requestViewsApi.prepareVouch), claimsApi.createClaim);
-app.put('/api/testimonial-requests/:token/document', documentAddressLimit, documentLimit, failSafe(lettersApi.checkAsker), lettersApi.readFile, failSafe(lettersApi.putDocument));
+app.post('/api/testimonial-requests/:token/unsigned', optionalToken, answerLimit, failSafe(requestViewsApi.prepareUnsigned), claimsApi.createClaim);
+app.post('/api/claims/:id/vouch', optionalToken, vouchLimit, failSafe(requestViewsApi.prepareVouch), claimsApi.createClaim);
+app.put('/api/testimonial-requests/:token/document', documentAddressLimit, documentLimit, failSafe(lettersApi.checkAsker), lettersApi.readFile, publicOnly, failSafe(lettersApi.putDocument));
 app.delete('/api/testimonial-requests/:token/document', documentLimit, failSafe(lettersApi.removeDocument));
 app.get('/api/testimonial-requests/:token/document.pdf', pictureLimit, failSafe(lettersApi.getDocument));
 app.get('/api/testimonial-requests/:token/document/:page.jpg', pictureLimit, failSafe(lettersApi.getDocument));
@@ -305,7 +306,7 @@ app.get('/api/claims/:id/still.jpg', pictureLimit, atTheDoor, failSafe(requestVi
 
 // Credential offer (magic link) endpoints - public, token is the auth
 app.get('/api/credential-offers/:token', credentialOffersApi.getOffer);
-app.post('/api/credential-offers/:token/claim', rateLimit({ name: 'offer-claim', max: 20, windowMs: 10 * 60 * 1000 }), publicOnly, credentialOffersApi.claimOffer);
+app.post('/api/credential-offers/:token/claim', rateLimit({ name: 'offer-claim', max: 20, windowMs: 10 * 60 * 1000 }), credentialOffersApi.claimOffer);
 
 // Graph endpoints - claim-based exploration
 app.get('/api/claim_graph/:claimId', graphApi.getClaimGraph);  // Main graph endpoint
@@ -338,8 +339,8 @@ app.get('/api/feed/trending', feedApi.getTrending);
 // Report endpoints
 app.get('/api/v4/reports/claim/:claimId', atTheDoor, reportApi.getClaimReport);
 app.get('/api/reports/claim/:claimId', atTheDoor, reportApi.getClaimReport);
-app.post('/api/v4/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, publicOnly, reportApi.submitValidation);
-app.post('/api/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, publicOnly, reportApi.submitValidation);
+app.post('/api/v4/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, reportApi.submitValidation);
+app.post('/api/reports/claim/:claimId/validate', verifyToken, requireWriteTrust, reportApi.submitValidation);
 app.get('/api/v4/reports/entity/:uri(*)', reportApi.getEntityReport);
 app.get('/api/reports/entity/:uri(*)', reportApi.getEntityReport);
 
