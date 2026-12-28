@@ -40,7 +40,10 @@ async function inOwnProcess(name: string, args: unknown[]): Promise<unknown> {
         clearTimeout(late);
         child.kill();
         if (problem) reject(new FileProblem(problem));
-        else if (error) reject(new Error(error));
+        else if (error) {
+          console.error(`${name}:`, error);
+          reject(new Error('Could not work on this letter')); // the reply to a caller names no file of ours
+        }
         else resolve(done);
       });
       child.on('error', reject);
