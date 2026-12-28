@@ -69,6 +69,13 @@ enum EntityType {
   CREDENTIAL
 }
 
+// How much of a claim or a node the server shows. A level, so that another can be added: whatever is
+// not PUBLIC is withheld. src/lib/exposure.ts is the one place that decides who sees what.
+enum Exposure {
+  PUBLIC
+  PRIVATE
+}
+
 // Derived models
 
 // Nodes & Edges are used to return element graph to front end view
@@ -88,6 +95,7 @@ model Node {
   edgesFrom Edge[]     @relation("edgeFrom")
   editedAt  DateTime?
   editedBy  String?
+  exposure  Exposure   @default(PUBLIC)
 }
 
 // NEW MODEL: All claims are nodes. Three edge types only: subject, object, source
@@ -168,6 +176,9 @@ model Claim {
   // for the database record itself
   createdAt     DateTime @default(now())
   lastUpdatedAt DateTime @default(now())
+
+  // Said by its signer when it is made, and it stays.
+  exposure Exposure @default(PUBLIC)
 }
 
 model Credential {
