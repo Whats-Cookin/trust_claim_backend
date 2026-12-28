@@ -14,6 +14,9 @@ jest.mock('../src/lib/prisma', () => ({
     edge: {
       findMany: jest.fn()
     },
+    node: {
+      findUnique: jest.fn()
+    },
     $queryRaw: jest.fn()
   }
 }));

@@ -25,11 +25,13 @@ export function cut(text: string, most: number): string {
 }
 
 const bare = (uri: string) => shortLink(uri.trim().replace(/[?#].*$/, ''));
-/** The stored name, unless it is a piece of the address or a claim type and not a name. */
+/** A stored name that is a piece of the address or a claim type, and not a name. */
+export const isJunkName = (known: string): boolean =>
+  !known || /^[?#&/]|%[0-9a-f]{2}|^https?:|^\d+$|^(unknown|unknown resource|document)$/i.test(known) || /^[A-Z]+(_[A-Z]+)+$/.test(known) || /[?&]\w+=/.test(known);
+/** The stored name, or the address without its tail when that is no name. */
 export function tidyName(name: string | null | undefined, uri: string): string {
   const known = oneLine(name ?? '');
-  const junk = !known || /^[?#&/]|%[0-9a-f]{2}|^https?:|^\d+$|^[A-Z]+(_[A-Z]+)+$|^(unknown|unknown resource|document)$/i.test(known) || /[?&]\w+=/.test(known);
-  return cut(junk ? bare(uri) || uri : known, 60);
+  return cut(isJunkName(known) ? bare(uri) || uri : known, 60);
 }
 
 const typeWords = (claim: string) => claim.replace(/_/g, ' ').toLowerCase().trim();

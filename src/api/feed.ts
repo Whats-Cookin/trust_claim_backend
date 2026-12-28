@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { boundedLimit, boundedPage } from '../lib/paging';
 import { heldClaimIds, NOT_HELD_SQL } from '../lib/claimHolds';
+import { shownName } from '../lib/names';
 
 // Get feed entries
 export async function getFeed(req: Request, res: Response) {
@@ -125,7 +126,7 @@ export async function getFeed(req: Request, res: Response) {
         id: claim.id,
         subject: {
           uri: claim.subject,
-          name: subjectEntity?.name || claim.edges[0]?.startNode?.name || claim.subject,
+          name: await shownName(subjectEntity?.name || claim.edges.find((e: any) => e.label === 'subject')?.endNode?.name, claim.subject),
           type: subjectEntity?.entityType || claim.edges[0]?.startNode?.entType,
           image: subjectEntity?.image || claim.edges[0]?.startNode?.image
         },

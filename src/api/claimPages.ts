@@ -4,6 +4,7 @@
 import type { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { claimMeta, Meta, tidyName } from '../lib/claimMeta';
+import { nameOf } from '../lib/names';
 import { day } from '../lib/letter/letter';
 import { loadPiece } from '../lib/piece';
 import { piecePost } from '../lib/pieceImage';
@@ -17,16 +18,6 @@ import { appPageHeaders, spaShell } from './testimonialRequests';
 interface Head extends Meta { canonical: string; image?: string; index: boolean }
 
 const DESCRIPTION = 'The LinkedClaims ecosystem: the open standard for portable, verifiable trust claims, plus the platforms and developer tools built on it.';
-const claimIdIn = (uri: string) => Number(/\/claims\/(\d{1,9})\/?$/.exec(uri)?.[1]) || 0;
-
-async function nameOf(uri: string, deep = true): Promise<string> {
-  // A claim about a claim is about whoever that one is about.
-  const inner = deep ? claimIdIn(uri) : 0;
-  const claim = inner ? await prisma.claim.findUnique({ where: { id: inner }, select: { subject: true } }) : null;
-  if (claim) return nameOf(claim.subject, false);
-  const node = await prisma.node.findUnique({ where: { nodeUri: uri }, select: { name: true } });
-  return tidyName(node?.name, uri);
-}
 
 /** Null: there is no such claim. */
 async function claimHead(id: number): Promise<Head | null> {
