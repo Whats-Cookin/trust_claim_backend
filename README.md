@@ -106,6 +106,23 @@ This server can also say something itself, read on a public page: `POST /interna
 
 Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-noto-core`, `fonts-noto-cjk`).
 
+## Private claims and nodes
+
+A claim is private when its signer says so as they make it: `"exposure": "PRIVATE"` in `POST /api/claims`, or in the
+answer to a request link. It stays private, and a public claim can't become private: it has gone out by then.
+
+- Everyone sees that it is there, greyed out, and the public nodes it connects. Nothing else about it.
+- Its signer reads it in full: signed in, or with the key they signed with (`x-lt-request-key`).
+- It is in no feed, count, score or picture, and never goes to Bluesky or the graph pipeline.
+- Its files are kept in `LT_PRIVATE_FILES`. A video for it is uploaded with `exposure=PRIVATE` too.
+
+A node is private when its row says so: `UPDATE "Node" SET exposure = 'PRIVATE' WHERE id = ...`. It is greyed out in
+the graph and wherever a claim names it.
+
+`src/lib/shown.ts` has the rules, and `src/lib/prisma.ts` puts them on the only database client, so every read is under
+them. `src/lib/exposure.ts` decides who sees more. `npm run test:private` saves private claims in the dev database, asks
+every GET route the app has for what is in them, and takes them away again.
+
 ## Run the application locally
 
 Running the application in docker is only important if you don't want to set up postgresql server in your pc. If you choose to not use docker in development, then set the postgresql db url and env variables in `.env` file. Check [Env variables](#env-variables). section.
@@ -288,6 +305,9 @@ LT_STORAGE_REGION='sfo3'
 LT_STORAGE_CDN_URL='https://linkedtrust-dev.sfo3.cdn.digitaloceanspaces.com'
 # Storage to read video stills from but never write to, comma separated (a copy of the data keeps its old addresses)
 LT_MEDIA_READ_URLS=''
+
+# A folder for the files of private claims, outside everything a web server reads. Back it up: they are nowhere else.
+LT_PRIVATE_FILES='/var/lib/linkedtrust/private-files'
 
 # Request views (src/views): the saved claim shown as the example on each ask page. Unset: no example.
 ENDORSEMENT_EXAMPLE_CLAIM=''

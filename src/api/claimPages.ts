@@ -76,6 +76,10 @@ function sendPage(res: Response, head: Head | null): Response {
 export async function renderClaimPage(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
   if (/^\d{1,9}$/.test(id)) return sendPage(res, await claimHead(Number(id)));
+  // The graph from one node.
+  const place = /^node-(\d{1,9})$/.exec(id);
+  const node = place && (await prisma.node.findUnique({ where: { id: Number(place[1]) }, select: { name: true, nodeUri: true } }));
+  if (node) return sendPage(res, { title: tidyName(node.name, node.nodeUri), description: '', canonical: '', index: false });
   return sendPage(res, { title: tidyName(null, id), description: '', canonical: '', index: false });
 }
 export async function renderFeed(_req: Request, res: Response): Promise<any> {

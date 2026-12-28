@@ -33,11 +33,12 @@ export function nodeUriOf(uri: string): string {
   return typed ? `https://${typed[1].toLowerCase()}${typed[2] ?? ''}` : uri;
 }
 
-/** The address a greyed node has for everyone: ours, and it says nothing. */
-export const greyUri = (nodeId: number): string => `${getBaseUrl()}/api/node/${nodeId}`;
+/** The address a greyed node has for everyone: the graph, with it in it. */
+const GREYED = '/explore/node-';
+export const greyUri = (nodeId: number): string => `${getBaseUrl()}${GREYED}${nodeId}`;
 
 /** An end of a claim as words: its address, or that it is private. */
-export const endInWords = (uri: string): string => (uri.startsWith(`${getBaseUrl()}/api/node/`) ? GREY_NAME : uri);
+export const endInWords = (uri: string): string => (uri.startsWith(`${getBaseUrl()}${GREYED}`) ? GREY_NAME : uri);
 
 // ── Which nodes are withheld ─────────────────────────────────────────────────
 

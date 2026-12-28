@@ -273,7 +273,7 @@ live('nothing private comes out', () => {
     // A file and a claim can have the same number.
     const secretIn = (route: string) => (route.includes('/images/') ? files.map(String) : hidden);
     const uris = [said.subject, said.object, said.sourceURI, node.nodeUri, neighbour, ...hidden.map((id) => `${process.env.BASE_URL}/claims/${id}`)];
-    const values = [...numbers, ...uris, ...uris.map((uri) => Buffer.from(uri).toString('base64')), token, W, 'endorsement', 'letter', 'PERSON'];
+    const values = [`node-${nodes.hidden}`, ...numbers, ...uris, ...uris.map((uri) => Buffer.from(uri).toString('base64')), token, W, 'endorsement', 'letter', 'PERSON'];
     const bad: string[] = [];
     const work = routes('get').flatMap((route) => {
       const secret = secretIn(route);
@@ -361,7 +361,7 @@ live('nothing private comes out', () => {
   });
 
   it('shows a private node greyed, and what is said of it without its address', async () => {
-    const grey = { id: nodes.hidden, nodeUri: `${process.env.BASE_URL}/api/node/${nodes.hidden}`, name: 'Private', entType: 'UNKNOWN', descrip: '', image: null, thumbnail: null, exposure: 'PRIVATE' };
+    const grey = { id: nodes.hidden, nodeUri: `${process.env.BASE_URL}/explore/node-${nodes.hidden}`, name: 'Private', entType: 'UNKNOWN', descrip: '', image: null, thumbnail: null, exposure: 'PRIVATE' };
     expect((await ask(`/api/node/${nodes.hidden}`)).json).toMatchObject(grey);
     const { json } = await ask(`/api/claims/${open.about}`);
     expect(json.claim).toMatchObject({ subject: grey.nodeUri, object: neighbour, statement: 'A public thing', proof: null });

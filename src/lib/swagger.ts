@@ -322,6 +322,11 @@ const options: swaggerJsdoc.Options = {
               nullable: true,
               description: 'If true and a duplicate claim exists (same subject, issuerId, claim, sourceURI, statement), DELETE the existing claim and create a new one. Claims are immutable - this is a delete+create operation. Default: false',
             },
+            exposure: {
+              type: 'string',
+              enum: ['PUBLIC', 'PRIVATE'],
+              description: 'PRIVATE: only its signer reads it, signed in or with the key they signed with. Everyone else gets that it exists. It stays as it is made. Default: PUBLIC',
+            },
           },
         },
         DuplicateClaimError: {
