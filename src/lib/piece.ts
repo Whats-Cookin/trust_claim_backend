@@ -46,7 +46,7 @@ export interface Piece {
   /** Who says that the author signed it, and how they know. */
   vouches: { id: number; name: string; words: string; when: string; record: string; signedInWith: { with: string; link: string | null } | null }[];
   /** What public pages say about whoever wrote it, each with the page it was read on. */
-  facts: { words: string; page: string; record: string }[];
+  facts: { words: string; page: string; record: string; read: string }[];
   picture: string;
   /** Changes when something is added or corrected, so no copy of a picture goes stale. */
   version: number;
@@ -108,7 +108,7 @@ const MAX_FACTS = 6;
 async function factsAbout(link: string | null): Promise<Piece['facts']> {
   if (!link) return [];
   const rows = await prisma.claim.findMany({ where: { subject: link, issuerId: serverDid(), howKnown: 'WEB_DOCUMENT' }, orderBy: { id: 'asc' }, take: MAX_FACTS });
-  return rows.flatMap((c) => (c.statement && isWeb(c.sourceURI) ? { words: c.statement, page: c.sourceURI, record: claimUri(c.id) } : []));
+  return rows.flatMap((c) => (c.statement && isWeb(c.sourceURI) ? { words: c.statement, page: c.sourceURI, record: claimUri(c.id), read: day(c.createdAt) } : []));
 }
 
 export async function loadPiece(id: number): Promise<Piece | null> {
