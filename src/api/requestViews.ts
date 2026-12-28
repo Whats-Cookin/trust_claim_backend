@@ -181,8 +181,13 @@ export async function getQr(req: Request, res: Response): Promise<any> {
 
 // GET /api/claims/:id/still.jpg : a frame of the claim's video.
 export async function getStill(req: Request, res: Response): Promise<any> {
-  const media = isPieceId(req.params.id) ? await prisma.image.findMany({ where: { claimId: Number(req.params.id) }, orderBy: { id: 'desc' } }) : [];
-  const video = media.find(isVideo);
+  const claimId = isPieceId(req.params.id) ? Number(req.params.id) : 0;
+  // Media rows outlive a deleted claim; its pictures do not.
+  const [claim, media] = await Promise.all([
+    prisma.claim.findUnique({ where: { id: claimId }, select: { id: true } }),
+    prisma.image.findMany({ where: { claimId }, orderBy: { id: 'desc' } }),
+  ]);
+  const video = claim && media.find(isVideo);
   const still = video ? await videoStill(video) : null;
   if (!still) return res.status(404).json({ error: 'Not found' });
   return res.set('Cache-Control', DAY).sendFile(still.file);

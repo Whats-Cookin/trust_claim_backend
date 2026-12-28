@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import type { Claim } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { EntityDetector } from '../services/entityDetector';
@@ -12,7 +13,7 @@ import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
 import { attachVideo, isOwnMediaUrl } from '../lib/media';
 import { Answering, claimUri, holdForAnswer, KEY_HEADER, keyHash, signerUri } from '../lib/requests';
-import { isValidUri, userIdToUri } from '../lib/validators';
+import { getBaseUrl, isValidUri, userIdToUri } from '../lib/validators';
 import { findLinkedSubjects } from './identity';
 import { getVerifiedClient, getVerifiedClientIssuer } from '../lib/clientAuth';
 // File system imports removed - images now stored in database
@@ -1144,6 +1145,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // A held answer names nothing yet: anyone can type any name beside any link.
     const heldAnswer = !!answering && !!holdReason;
     if (!heldAnswer) {
+      if (answering) await nameSigner(newClaim);
       await EntityDetector.processClaimEntities(newClaim, {
         sourceName: name,
         subjectName: subjectName ?? null,
@@ -1668,6 +1670,13 @@ async function releaseHeldClaim(subject: string, clientId: string | null, byTrus
   if (released) PipelineTrigger.processClaim(id).catch(console.error);
 }
 
+/** The graph shows an answer's signer by the name they typed, not by a piece of their address with us. */
+async function nameSigner(claim: Claim): Promise<void> {
+  const nodeUri = claim.sourceURI;
+  if (!claim.author || !nodeUri?.startsWith(`${getBaseUrl()}/`)) return;
+  await prisma.node.upsert({ where: { nodeUri }, update: {}, create: { nodeUri, name: claim.author, entType: 'PERSON', descrip: '' } });
+}
+
 /** A held answer whose signer now has trust: it and what they added become ordinary claims. */
 async function releaseAnswer(answerId: number): Promise<void> {
   const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] }, orderBy: { claimId: 'asc' } });
@@ -1675,6 +1684,7 @@ async function releaseAnswer(answerId: number): Promise<void> {
     const released = await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${claimId}`;
     const claim = released ? await prisma.claim.findUnique({ where: { id: claimId } }) : null;
     if (!claim) continue;
+    await nameSigner(claim);
     await EntityDetector.processClaimEntities(claim, { sourceName: claim.author });
     PipelineTrigger.processClaim(claimId).catch(console.error);
     AtprotoPublisher.publishClaim(claim).catch(console.error);

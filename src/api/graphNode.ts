@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import { heldClaimIds, shownEdges } from '../lib/claimHolds';
 import { boundedLimit, boundedPage } from '../lib/paging';
 
 /**
@@ -30,18 +32,21 @@ export async function getNodeById(req: Request, res: Response): Promise<Response
       return res.status(400).json({ error: 'Invalid node ID' });
     }
 
+    const shown = await shownEdges();
     const node = await prisma.node.findUnique({
       where: {
         id: numericNodeId,
       },
       include: {
         edgesFrom: {
+          where: shown,
           include: {
             endNode: true,
           },
           take: 20
         },
         edgesTo: {
+          where: shown,
           include: {
             startNode: true,
           },
@@ -101,10 +106,12 @@ export async function expandNode(req: Request, res: Response): Promise<Response 
       return res.status(400).json({ error: 'Invalid node ID' });
     }
 
+    const shown = await shownEdges();
     const node = await prisma.node.findUnique({
       where: { id: numericNodeId },
       include: {
         edgesFrom: {
+          where: shown,
           include: {
             endNode: true,
           },
@@ -112,6 +119,7 @@ export async function expandNode(req: Request, res: Response): Promise<Response 
           orderBy: { id: 'desc' }
         },
         edgesTo: {
+          where: shown,
           include: {
             startNode: true,
           },
@@ -172,16 +180,18 @@ export async function searchNodes(req: Request, res: Response): Promise<Response
 
     const searchTerm = decodeURIComponent(search.toString());
     
+    const where: Prisma.NodeWhereInput = {
+      OR: [
+        { name: { contains: searchTerm, mode: 'insensitive' } },
+        { descrip: { contains: searchTerm, mode: 'insensitive' } },
+        { nodeUri: { contains: searchTerm, mode: 'insensitive' } },
+      ],
+      AND: { OR: [{ claimId: null }, { claimId: { notIn: await heldClaimIds() } }] },
+    };
     const nodes = await prisma.node.findMany({
       skip: (boundedPage(page) - 1) * boundedLimit(limit),
       take: boundedLimit(limit),
-      where: {
-        OR: [
-          { name: { contains: searchTerm, mode: 'insensitive' } },
-          { descrip: { contains: searchTerm, mode: 'insensitive' } },
-          { nodeUri: { contains: searchTerm, mode: 'insensitive' } },
-        ],
-      },
+      where,
       include: {
         _count: {
           select: {
@@ -192,15 +202,7 @@ export async function searchNodes(req: Request, res: Response): Promise<Response
       }
     });
 
-    const count = await prisma.node.count({ 
-      where: {
-        OR: [
-          { name: { contains: searchTerm, mode: 'insensitive' } },
-          { descrip: { contains: searchTerm, mode: 'insensitive' } },
-          { nodeUri: { contains: searchTerm, mode: 'insensitive' } },
-        ],
-      }
-    });
+    const count = await prisma.node.count({ where });
 
     return res.json({ nodes, count });
   } catch (error) {

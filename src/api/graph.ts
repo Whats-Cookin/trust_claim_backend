@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
-import { heldClaimIds } from '../lib/claimHolds';
+import { heldClaimIds, shownEdges } from '../lib/claimHolds';
 
 /**
  * Helper function to check if CLAIM nodes are attested.
@@ -51,12 +51,14 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
       }
 
       // Get all nodes and their edges
+      const shown = await shownEdges(claimId);
       const nodes = await prisma.node.findMany({
         where: {
           id: { in: Array.from(nodeIds) }
         },
         include: {
           edgesFrom: {
+            where: shown,
             include: {
               startNode: true,
               endNode: true,
@@ -64,6 +66,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
             take: 50
           },
           edgesTo: {
+            where: shown,
             include: {
               startNode: true,
               endNode: true,
@@ -107,6 +110,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
     }
     
     // Get nodes for these claims
+    const shown = await shownEdges();
     const nodes = await prisma.node.findMany({
       where: {
         OR: claims.map(claim => ({
@@ -130,6 +134,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
       },
       include: {
         edgesFrom: {
+          where: shown,
           include: {
             claim: true,
             startNode: true,
@@ -138,6 +143,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
           take: 50
         },
         edgesTo: {
+          where: shown,
           include: {
             claim: true,
             startNode: true,

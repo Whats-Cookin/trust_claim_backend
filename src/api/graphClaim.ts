@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { shownEdges } from '../lib/claimHolds';
 
 // Get claim graph - returns nodes directly connected to a claim
 export async function getClaimGraph(req: Request, res: Response): Promise<Response | void> {
@@ -31,12 +32,14 @@ export async function getClaimGraph(req: Request, res: Response): Promise<Respon
     }
 
     // Get all nodes and their edges
+    const shown = await shownEdges(numericClaimId);
     const nodes = await prisma.node.findMany({
       where: {
         id: { in: Array.from(nodeIds) }
       },
       include: {
         edgesFrom: {
+          where: shown,
           include: {
             startNode: true,
             endNode: true,
@@ -44,6 +47,7 @@ export async function getClaimGraph(req: Request, res: Response): Promise<Respon
           take: 50
         },
         edgesTo: {
+          where: shown,
           include: {
             startNode: true,
             endNode: true,

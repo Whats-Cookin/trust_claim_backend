@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
-import { heldClaimIds } from '../lib/claimHolds';
+import { heldClaimIds, shownEdges } from '../lib/claimHolds';
 
 // Interface for normalized subject data in reports
 interface ReportSubject {
@@ -344,7 +344,8 @@ export async function getEntityReport(req: Request, res: Response): Promise<Resp
         OR: [
           { startNodeId: node.id },
           { endNodeId: node.id }
-        ]
+        ],
+        ...(await shownEdges())
       },
       include: {
         claim: true,
