@@ -7,7 +7,8 @@
 import crypto from 'crypto';
 import type { Claim, Exposure, Prisma, TestimonialRequest } from '@prisma/client';
 import { trustScore } from './trustScore';
-import { getBaseUrl } from './validators';
+
+export { claimUri, signerUri } from './addresses';
 
 export const KEY_HEADER = 'x-lt-request-key';
 const KEY_SHAPE = /^[\w-]{20,64}$/;
@@ -16,15 +17,6 @@ export const makeKey = (): string => crypto.randomBytes(16).toString('base64url'
 export const hashKey = (key: string): string => crypto.createHash('sha256').update(key).digest('hex');
 /** The hash of a well-formed key, or null. */
 export const keyHash = (key: unknown): string | null => (typeof key === 'string' && KEY_SHAPE.test(key) ? hashKey(key) : null);
-
-/** A claim's own address. */
-export const claimUri = (id: number): string => `${getBaseUrl()}/claims/${id}`;
-/**
- * The person who signed claim `id`, when they gave no identity of their own. It opens the claim and
- * names nobody. A query, not a fragment: the graph pipeline drops fragments, which would make the
- * signer and the claim one node.
- */
-export const signerUri = (id: number): string => `${claimUri(id)}?signer`;
 
 /**
  * What our own routes tell createClaim about a claim that answers a request.
