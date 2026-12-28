@@ -257,10 +257,10 @@ app.get('/api/graph/:uri(*)', graphApi.getGraph);  // Backwards compatibility
 app.get('/api/v4/graph/:uri(*)', graphApi.getGraph);
 
 // Node endpoints
-app.get('/api/node/:nodeId', graphApi.getNodeById);
-app.get('/api/v4/node/:nodeId', graphApi.getNodeById);
 app.get('/api/node/search', graphApi.searchNodes);
 app.get('/api/v4/node/search', graphApi.searchNodes);
+app.get('/api/node/:nodeId', graphApi.getNodeById);
+app.get('/api/v4/node/:nodeId', graphApi.getNodeById);
 
 // Node expansion endpoint
 app.get('/api/node/:nodeId/expand', graphApi.expandNode);

@@ -1610,6 +1610,16 @@ async function anonymousAnswerAllowed(body: any, subject: string): Promise<boole
     const owner = await userIdFromIssuer(target?.issuerId ?? null);
     if (owner && (await trustScore(owner)).canWrite) return true;
   }
+  // An open endorsement link (/e/<id>): the answer is about the request's subject,
+  // and the request was posted by someone trusted.
+  const askedIn = Number(body?.answersClaimId);
+  if (Number.isInteger(askedIn) && askedIn > 0) {
+    const ask = await prisma.claim.findUnique({ where: { id: askedIn }, select: { subject: true, issuerId: true } });
+    if (ask && ask.subject === subject) {
+      const owner = await userIdFromIssuer(ask.issuerId);
+      if (owner && (await trustScore(owner)).canWrite) return true;
+    }
+  }
   return false;
 }
 
