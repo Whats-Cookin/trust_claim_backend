@@ -22,7 +22,7 @@ import { getBaseUrl } from '../lib/validators';
 import { webLink } from '../lib/webLink';
 import { quoted, RATED, RequestView, viewNamed } from '../views';
 import { nextClaimId } from './claims';
-import { hashInviteToken, readAsker, spaShell } from './testimonialRequests';
+import { appPageHeaders, hashInviteToken, readAsker, spaShell } from './testimonialRequests';
 
 const MAX_WORDS = 5000;
 const isPieceId = (id: string) => /^\d{1,9}$/.test(id);
@@ -152,9 +152,7 @@ export function renderPage(view: RequestView) {
       .replace('</head>', () => `${head}\n  </head>`)
       .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 
-    // The same app nginx serves without a policy; helmet's is for the API (see renderInvitePage).
-    // Google's button needs to be told which site it is on, and to answer from its own window.
-    for (const header of ['Content-Security-Policy', 'Referrer-Policy', 'Cross-Origin-Opener-Policy']) res.removeHeader(header);
+    appPageHeaders(res);
     res.set('Cache-Control', 'no-store');
     return res.status(page.page === 'gone' ? 404 : 200).type('html').send(html);
   };
