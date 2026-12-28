@@ -9,13 +9,15 @@ import { NextFunction, Request, Response } from 'express';
 import type { TestimonialRequest } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
-import { attachVideo, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
-import { additionsTo, loadPiece, Piece } from '../lib/piece';
+import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
+import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
+import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS } from '../lib/piece';
 import { askPost, piecePicture, piecePost, requestPost } from '../lib/pieceImage';
 import { qrSvg } from '../lib/qr';
-import { holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName, webLink } from '../lib/requests';
+import { holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName } from '../lib/requests';
 import { userIssuerDid } from '../lib/userIdentity';
 import { getBaseUrl } from '../lib/validators';
+import { webLink } from '../lib/webLink';
 import { RequestView, viewNamed } from '../views';
 import { hashInviteToken, spaShell } from './testimonialRequests';
 
@@ -29,7 +31,7 @@ const named = (words: string, name: string) => words.replace('{name}', () => nam
 type Page =
   | { page: 'ask'; view: RequestView; example: Piece | null }
   | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean }
-  | { page: 'piece'; view: RequestView; piece: Piece }
+  | { page: 'piece'; view: RequestView; piece: Piece; emailCodes: boolean }
   | { page: 'gone'; view: RequestView };
 
 async function requestFor(token: string): Promise<TestimonialRequest | null> {
@@ -59,7 +61,7 @@ async function pageFor(view: RequestView, id: string | undefined): Promise<Page>
   if (!id) return { page: 'ask', view, example: await exampleOf(view) };
   if (isPieceId(id)) {
     const piece = await loadPiece(Number(id));
-    return piece?.view === view.route ? { page: 'piece', view, piece } : { page: 'gone', view };
+    return piece?.view === view.route ? { page: 'piece', view, piece, emailCodes: canSendCodes() } : { page: 'gone', view };
   }
   const request = await requestFor(id);
   return request?.view === view.route
@@ -261,44 +263,97 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   return next();
 }
 
+/** The answer whose signer holds the key sent with this call, and its claim. */
+async function ownAnswer(req: Request) {
+  const id = isPieceId(req.params.id) ? Number(req.params.id) : 0;
+  const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
+  const answer = id && signerKeyHash ? await prisma.requestAnswer.findFirst({ where: { claimId: id, addsTo: null, signerKeyHash } }) : null;
+  const claim = answer && (await prisma.claim.findUnique({ where: { id } }));
+  return claim ? { answer, claim } : null;
+}
+const NOT_SIGNER = 'Only the person who signed this can add to it';
+
+// POST /api/claims/:id/email-code { email } : sends a signer a code. The address goes to the
+// mail server and nowhere else.
+export async function sendEmailCode(req: Request, res: Response): Promise<any> {
+  if (!canSendCodes()) return res.status(404).json({ error: 'Not found' });
+  const own = await ownAnswer(req);
+  if (!own) return res.status(403).json({ error: NOT_SIGNER });
+  const to = emailAddress(req.body?.email);
+  if (!to) return res.status(400).json({ field: 'email', error: 'Enter an email address' });
+  switch (await sendCode(own.claim.id, to)) {
+    case 'sent':
+      return res.json({ success: true, domain: to.domain });
+    case 'too-many':
+      return res.status(429).json({ field: 'email', error: 'Too many codes for now. Try again in an hour.' });
+    default:
+      return res.status(400).json({ field: 'email', error: 'That didn’t send. Check the address and try again.' });
+  }
+}
+
 // POST /api/claims/:id/additions : what a signer adds to their answer after sending. The answer
 // itself is signed and never changes.
-//   { videoUrl }  evidence on the claim
-//   { link }      a claim by the signer: this link is me
-//   { signIn }    a claim that the signer is the account the server just saw sign in
+//   { videoUrl }     evidence on the claim
+//   { drawnName }    evidence on the claim: their name in their own hand, as an SVG path
+//   { link }         a claim by the signer: this link is me
+//   { signIn }       a claim that the signer is the account the server just saw sign in
+//   { email, code }  a claim by this server: the code it sent to an address at that domain came back
 export async function prepareAddition(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
-  const id = isPieceId(req.params.id) ? Number(req.params.id) : 0;
-  const key = keyHash(req.headers[KEY_HEADER]);
-  const answer = id && key ? await prisma.requestAnswer.findFirst({ where: { claimId: id, addsTo: null, signerKeyHash: key }, include: { request: true } }) : null;
-  const claim = answer && (await prisma.claim.findUnique({ where: { id } }));
-  if (!answer || !claim) return res.status(403).json({ error: 'Only the person who signed this can add to it' });
+  const own = await ownAnswer(req);
+  if (!own) return res.status(403).json({ error: NOT_SIGNER });
+  const { answer, claim } = own;
+  const { videoUrl, drawnName, link, signIn, email, code } = req.body || {};
+  // The address stays out of everything after this line, the log included.
+  req.body = {};
 
-  const { videoUrl, link, signIn } = req.body || {};
-  if (typeof videoUrl === 'string') {
-    if (!isOwnMediaUrl(videoUrl)) return res.status(400).json({ error: 'That video didn’t upload' });
-    await attachVideo(id, videoUrl, '');
+  if (videoUrl !== undefined) {
+    if (typeof videoUrl !== 'string' || !isOwnMediaUrl(videoUrl)) return res.status(400).json({ error: 'That video didn’t upload' });
+    await attachVideo(claim.id, videoUrl, '');
+    return res.json({ success: true });
+  }
+  if (drawnName !== undefined) {
+    const picture = await inkPicture(drawnName);
+    if (!picture) return res.status(400).json({ error: 'Draw your name first' });
+    await attachDrawnName(claim.id, picture);
     return res.json({ success: true });
   }
 
-  const signer = claim.sourceURI ?? signerUri(id);
-  const held = await prisma.$queryRaw<unknown[]>`SELECT 1 FROM claim_holds WHERE claim_id = ${id}`;
-  let object: string | null;
-  if (signIn) {
-    if (!req.user?.id) return res.status(401).json({ error: 'Not signed in' });
-    object = await userIssuerDid(Number(req.user.id));
+  const signer = claim.sourceURI ?? signerUri(claim.id);
+  let says: { claim: string; object: string; sourceURI: string; aspect?: string; author?: string };
+  if (email !== undefined) {
+    const from = canSendCodes() ? emailAddress(email) : null;
+    if (!from) return res.status(400).json({ field: 'email', error: 'Enter an email address' });
+    const checked = await checkCode(claim.id, from, code);
+    if (checked === 'wrong') return res.status(400).json({ field: 'code', error: 'That is not the code' });
+    if (checked === 'over') return res.status(400).json({ field: 'code', error: 'That code no longer works. Send a new one.', over: true });
+    says = { ...EMAIL_CLAIM, object: `https://${from.domain}`, sourceURI: getBaseUrl() };
   } else {
-    object = webLink(link);
-    if (!object) return res.status(400).json({ field: 'link', error: 'Enter a link, like linkedin.com/in/you' });
+    let object: string | null;
+    if (signIn) {
+      if (!req.user?.id || !SIGN_INS[req.user.via ?? '']) return res.status(401).json({ error: 'Not signed in' });
+      object = await userIssuerDid(Number(req.user.id));
+    } else {
+      object = await webLink(link);
+      if (!object) return res.status(400).json({ field: 'link', error: 'Enter a link, like linkedin.com/in/you' });
+    }
+    says = { claim: 'SAME_AS', object, sourceURI: signer, author: claim.author ?? undefined };
   }
-  if ((await additionsTo(id)).some((c) => c.object === object)) return res.json({ success: true });
+  // The same thing added twice is there once, and an answer takes one link and one email.
+  const added = await additionsTo(claim.id);
+  if (added.some((c) => c.claim === says.claim && c.object === says.object)) return res.json({ success: true });
+  if (!signIn && added.some((c) => c.claim === says.claim && c.howKnown === 'FIRST_HAND')) {
+    return res.status(409).json({ error: email !== undefined ? 'An email is already on it' : 'A link is already on it' });
+  }
 
+  const held = await prisma.$queryRaw<unknown[]>`SELECT 1 FROM claim_holds WHERE claim_id = ${claim.id}`;
   req.answering = {
-    requestId: answer.requestId,
-    signerKeyHash: answer.signerKeyHash,
-    addsTo: id,
+    requestId: answer!.requestId,
+    signerKeyHash: answer!.signerKeyHash,
+    addsTo: claim.id,
     hold: held.length ? 'added-to-held-answer' : null,
     sawSignIn: !!signIn,
+    sawEmailCode: email !== undefined,
   };
-  req.body = { subject: signer, claim: 'SAME_AS', object, sourceURI: signer, howKnown: 'FIRST_HAND', author: claim.author ?? undefined };
+  req.body = { subject: signer, howKnown: 'FIRST_HAND', ...says };
   return next();
 }

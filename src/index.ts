@@ -24,6 +24,7 @@ import * as credentialAdminApi from './api/credentialAdmin';
 import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
 import * as requestViewsApi from './api/requestViews';
+import { requestLimit } from './lib/requestLimits';
 import { viewNamed, viewRoutes } from './views';
 import { rateLimit, clientIp } from './lib/rateLimit';
 import * as myClaimsApi from './api/myClaims';
@@ -249,21 +250,29 @@ app.get('/api/my/claims', verifyToken, myClaimsApi.getMyClaims);
 app.post('/api/testimonial-requests/:token/responded', inviteWriteLimit, testimonialRequestsApi.markResponded);
 
 // The request path (src/views): its pages and pictures, the answers and what signers add to them.
-// A class or a meetup answers from one address, so an answer has its own, wider budget.
-const answerLimit = rateLimit({ name: 'answer', max: 60, windowMs: 60 * 60 * 1000 });
-const pictureLimit = rateLimit({ name: 'picture', max: 300, windowMs: 10 * 60 * 1000 });
+// A class or a meetup comes from one address, so an address has a wide budget and the person and
+// the link have their own.
+const HOUR = 60 * 60 * 1000;
+const viewPageLimit = rateLimit({ name: 'view-page', max: 900, windowMs: 10 * 60 * 1000, html: true });
+const viewDataLimit = rateLimit({ name: 'view-data', max: 900, windowMs: 10 * 60 * 1000 });
+const pictureLimit = rateLimit({ name: 'picture', max: 1500, windowMs: 10 * 60 * 1000 });
+// The asker's page looks for new answers three times a minute.
+const answersLimit = rateLimit({ name: 'answers', max: 120, windowMs: 10 * 60 * 1000, key: (req) => `${clientIp(req)}:${req.params.token}` });
+const answerLimit = requestLimit('answer', { signer: 40, link: 300, address: 600 }, HOUR, rateLimit({ name: 'answer', max: 60, windowMs: HOUR }));
+const emailCodeLimit = requestLimit('email-code', { signer: 10, link: 60, address: 120 }, HOUR, rateLimit({ name: 'email-code', max: 10, windowMs: HOUR }));
 const failSafe = (handler: (req: AuthRequest, res: express.Response, next: express.NextFunction) => Promise<any>): RequestHandler =>
   (req, res, next) => { handler(req as AuthRequest, res, next).catch(next); };
 for (const route of viewRoutes) {
   const view = viewNamed(route)!;
   app.get(`/${route}/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
   app.get(`/${route}/:id/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
-  app.get(`/${route}/:id?`, invitePageLimit, failSafe(requestViewsApi.renderPage(view)));
+  app.get(`/${route}/:id?`, viewPageLimit, failSafe(requestViewsApi.renderPage(view)));
 }
-app.get('/api/request-views/:route/:id?', inviteReadLimit, failSafe(requestViewsApi.getPage));
-app.get('/api/testimonial-requests/:token/answers', pictureLimit, failSafe(requestViewsApi.listAnswers));
+app.get('/api/request-views/:route/:id?', viewDataLimit, failSafe(requestViewsApi.getPage));
+app.get('/api/testimonial-requests/:token/answers', answersLimit, failSafe(requestViewsApi.listAnswers));
 app.post('/api/testimonial-requests/:token/answers', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAnswer), claimsApi.createClaim);
 app.post('/api/claims/:id/additions', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAddition), claimsApi.createClaim);
+app.post('/api/claims/:id/email-code', emailCodeLimit, failSafe(requestViewsApi.sendEmailCode));
 app.get('/api/claims/:id/picture.png', pictureLimit, failSafe(requestViewsApi.getPicture));
 app.get('/api/claims/:id/qr.svg', pictureLimit, failSafe(requestViewsApi.getQr));
 app.get('/api/claims/:id/still.jpg', pictureLimit, failSafe(requestViewsApi.getStill));
@@ -322,7 +331,9 @@ const videoUploadLimit = rateLimit({
   name: 'video-upload', max: 10, windowMs: 60 * 60 * 1000,
   key: (req) => ((req as AuthRequest).user?.id ? `u:${(req as AuthRequest).user!.id}` : `ip:${clientIp(req)}`),
 });
-app.post('/api/video/upload', optionalToken, videoUploadLimit, videoApi.videoUploadMiddleware, videoApi.uploadVideo);
+// Whoever holds a request link is counted by person and by link; everyone else as before.
+const linkedVideoLimit = requestLimit('video-upload', { signer: 10, link: 100, address: 200 }, 60 * 60 * 1000, videoUploadLimit);
+app.post('/api/video/upload', optionalToken, linkedVideoLimit, videoApi.videoUploadMiddleware, videoApi.uploadVideo);
 
 // Badge image endpoint (PNG for email embedding)
 app.get('/api/badge-image/:claimId', badgeApi.getBadgeImage);

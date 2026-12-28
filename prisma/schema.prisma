@@ -456,3 +456,20 @@ model UserDid {
 
   @@map("user_dids")
 }
+
+// A code sent to an email address for the signer of an answer. Nothing here can be read back:
+// the address and the code are keyed hashes, and rows are removed after a day.
+model EmailCode {
+  id          Int       @id @default(autoincrement())
+  claimId     Int       @map("claim_id")
+  addressHash String    @map("address_hash")
+  codeHash    String    @map("code_hash")
+  tries       Int       @default(0)
+  expiresAt   DateTime  @map("expires_at")
+  usedAt      DateTime? @map("used_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([addressHash, createdAt])
+  @@index([claimId, createdAt])
+  @@map("email_codes")
+}

@@ -39,6 +39,8 @@ export interface Answering {
   addsTo?: number;
   /** The claim links the answer's signer to the account they just signed in with. */
   sawSignIn?: boolean;
+  /** This server says it itself: it sent the signer a code by email and saw it come back. */
+  sawEmailCode?: boolean;
 }
 
 /**
@@ -51,23 +53,6 @@ export async function holdForAnswer(request: TestimonialRequest): Promise<string
   return 'asker-without-trust';
 }
 
-/** A web address from what a person typed ("linkedin.com/in/me"), or null. */
-export function webLink(typed: unknown): string | null {
-  if (typeof typed !== 'string') return null;
-  const text = typed.trim();
-  if (!text || text.length > 500 || /\s/.test(text)) return null;
-  let url: URL;
-  try {
-    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
-  } catch {
-    return null;
-  }
-  if (url.username || url.password || !/\.[a-z0-9-]{2,}$/i.test(url.hostname)) return null;
-  // What a share button adds is not part of the address.
-  for (const key of [...url.searchParams.keys()]) if (key.startsWith('utm_')) url.searchParams.delete(key);
-  return url.pathname === '/' && !url.search && !url.hash ? url.origin : url.href;
-}
-
 /** A person's or an organization's name as typed, or null when it is not one. */
 export function typedName(typed: unknown): string | null {
   if (typeof typed !== 'string') return null;
@@ -77,4 +62,12 @@ export function typedName(typed: unknown): string | null {
 }
 
 /** How a link reads on a page: linkedin.com/in/me */
-export const shortLink = (uri: string): string => uri.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+export function shortLink(uri: string): string {
+  let text = uri;
+  try {
+    text = decodeURI(uri);
+  } catch {
+    /* shown as it is */
+  }
+  return text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+}

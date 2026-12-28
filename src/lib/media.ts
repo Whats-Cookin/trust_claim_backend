@@ -1,5 +1,5 @@
-// Videos on a claim: evidence, kept in the Image table beside the claim. The claim row
-// and its signature never change when one is added.
+// Videos and drawn names on a claim: evidence, kept in the Image table beside the claim. The
+// claim row and its signature never change when one is added.
 
 import { execFile } from 'child_process';
 import crypto from 'crypto';
@@ -32,15 +32,20 @@ const isReadableMediaUrl = (url: string): boolean =>
   isOwnMediaUrl(url) || (process.env.LT_MEDIA_READ_URLS || '').split(',').some((base) => under(url, base));
 
 export const isVideo = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'video';
+/** The signer's name in their own hand. Not a photo: a list of photos and videos leaves it out. */
+export const isDrawnName = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'drawn-name';
 
-/** sha2-256 multihash of the file, as the upload measured it (LinkedClaims digestMultibase: zQm...). */
+/** sha2-256 multihash as LinkedClaims writes it (digestMultibase: zQm...). */
+const digestMultibase = (sha256Hex: string): string => 'z' + base58(Buffer.concat([Buffer.from([0x12, 0x20]), Buffer.from(sha256Hex, 'hex')]));
+
+/** Digest of an uploaded file, as the upload measured it. */
 async function fileDigest(url: string): Promise<string | null> {
   if (!url.startsWith(`${getCdnUrl()}/`)) return null;
   const head = await getS3Client()
     .headObject({ Bucket: getBucketName(), Key: url.slice(getCdnUrl().length + 1) })
     .promise();
   const hex = head.Metadata?.sha256;
-  return hex ? 'z' + base58(Buffer.concat([Buffer.from([0x12, 0x20]), Buffer.from(hex, 'hex')])) : null;
+  return hex ? digestMultibase(hex) : null;
 }
 
 /** Attach an uploaded video to a claim. */
@@ -65,6 +70,47 @@ export async function attachVideo(claimId: number, videoUrl: string, owner: stri
   });
   videoStill(row).catch(console.error); // ready by the time someone looks
   return row;
+}
+
+const INK = '#1b2a57';
+const PAD = { width: 600, height: 200 };
+const MAX_PATH = 60000;
+
+/**
+ * The picture of a name drawn on a 600 by 200 pad, cut to the ink, or null when there is no ink to speak of.
+ * It comes as the letters of an SVG path and is drawn here, so nothing but ink can be in it.
+ */
+export async function inkPicture(path: unknown): Promise<Buffer | null> {
+  if (typeof path !== 'string' || path.length > MAX_PATH || !/^M[MLQ0-9. -]+$/.test(path)) return null;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PAD.width * 2}" height="${PAD.height * 2}" viewBox="0 0 ${PAD.width} ${PAD.height}"><path d="${path}" fill="none" stroke="${INK}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  try {
+    const drawn = await sharp(Buffer.from(svg)).png().toBuffer();
+    if ((await sharp(drawn).stats()).channels[3].max === 0) return null;
+    const { data, info } = await sharp(drawn).trim().png().toBuffer({ resolveWithObject: true });
+    return info.width >= 60 && info.height >= 20 ? data : null;
+  } catch {
+    return null; // letters in an order that is no path
+  }
+}
+
+/** Attach the signer's drawn name to a claim. */
+export async function attachDrawnName(claimId: number, picture: Buffer): Promise<Image> {
+  const sha256 = crypto.createHash('sha256').update(picture).digest();
+  const key = `images/drawn-names/${claimId}_${crypto.randomBytes(8).toString('hex')}.png`;
+  await getS3Client()
+    .upload({ Bucket: getBucketName(), Key: key, Body: picture, ContentType: 'image/png', ACL: 'public-read', Metadata: { sha256: sha256.toString('hex') } })
+    .promise();
+  return prisma.image.create({
+    data: {
+      claimId,
+      url: `${getCdnUrl()}/${key}`,
+      digestMultibase: digestMultibase(sha256.toString('hex')),
+      metadata: { type: 'drawn-name', contentType: 'image/png', filename: `drawn_name_${claimId}.png` },
+      effectiveDate: new Date(),
+      owner: '',
+      signature: sha256.toString('base64'),
+    },
+  });
 }
 
 /** One frame of a video in our storage, as a PNG or JPEG buffer, or null. */

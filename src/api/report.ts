@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { heldClaimIds, shownEdges } from '../lib/claimHolds';
+import { isDrawnName } from '../lib/media';
 
 // Interface for normalized subject data in reports
 interface ReportSubject {
@@ -118,9 +119,9 @@ export async function getClaimReport(req: Request, res: Response): Promise<Respo
 
       // Get media (images/videos) for each validation claim
       const validationClaimIds = validationClaims.map(e => e.claim!.id);
-      const validationMedia = await prisma.image.findMany({
+      const validationMedia = (await prisma.image.findMany({
         where: { claimId: { in: validationClaimIds } }
-      });
+      })).filter((image) => !isDrawnName(image));
 
       // Group media by claim ID
       const mediaByClaimId = new Map<number, any[]>();
@@ -181,9 +182,9 @@ export async function getClaimReport(req: Request, res: Response): Promise<Respo
     });
     
     // Get images associated with this claim from the Image table
-    const images = await prisma.image.findMany({
+    const images = (await prisma.image.findMany({
       where: { claimId: claimIdNum }
-    });
+    })).filter((image) => !isDrawnName(image));
     
     // Get the main claim's image from its edges (fallback)
     const mainClaimImage = edges.find(e => e.startNode?.image || e.endNode?.image);

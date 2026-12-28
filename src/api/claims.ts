@@ -1,17 +1,17 @@
 import { Request, Response } from 'express';
-import type { Claim } from '@prisma/client';
+import type { Claim, Image } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { EntityDetector } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 import { AtprotoPublisher } from '../services/atprotoPublisher';
 import { signWitnessedClaim, WitnessVia } from '../lib/claimSigning';
-import { userIssuerDid, userIssuerAliases } from '../lib/userIdentity';
+import { serverDid, userIssuerDid, userIssuerAliases } from '../lib/userIdentity';
 import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
-import { attachVideo, isOwnMediaUrl } from '../lib/media';
+import { attachVideo, isDrawnName, isOwnMediaUrl } from '../lib/media';
 import { Answering, claimUri, holdForAnswer, KEY_HEADER, keyHash, signerUri } from '../lib/requests';
 import { getBaseUrl, isValidUri, userIdToUri } from '../lib/validators';
 import { findLinkedSubjects } from './identity';
@@ -74,6 +74,11 @@ function formatMediaRecord(img: any) {
     owner: img.owner,
     signature: img.signature
   };
+}
+/** The newest drawn name among a claim's evidence, beside its photos and videos. */
+function drawnNameOf(media: Image[]): { drawnName?: { url: string; digestMultibase: string | null; effectiveDate: Date } } {
+  const drawn = media.filter(isDrawnName).sort((a, b) => a.id - b.id).pop();
+  return drawn ? { drawnName: { url: drawn.url, digestMultibase: drawn.digestMultibase, effectiveDate: drawn.effectiveDate } } : {};
 }
 function validateImageData(imageData: any, index: number): { isValid: boolean; error?: string; details?: any } {
   console.log(`Validating image ${index}:`, {
@@ -667,7 +672,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const verifiedClient = await getVerifiedClient(req);
     const verifiedClientIssuer = verifiedClient?.issuerUri ?? null;
     const attributionClientIssuer = signedInId ? null : verifiedClientIssuer;
-    const resolvedIssuerId = userDid || attributionClientIssuer || null;
+    const resolvedIssuerId = req.answering?.sawEmailCode ? serverDid() : userDid || attributionClientIssuer || null;
     const resolvedIssuerIdType: 'DID' | 'URL' = resolvedIssuerId && resolvedIssuerId.startsWith('did:') ? 'DID' : 'URL';
     if (attributionClientIssuer) {
       console.log('Attributing claim to verified client issuer:', attributionClientIssuer);
@@ -679,7 +684,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
 
     // How the issuer proved who they are, as the server saw it.
     const LOGIN_VIAS: WitnessVia[] = ['google-oauth', 'github-oauth', 'linkedin-oauth', 'bluesky-oauth', 'password', 'ethereum-signature'];
-    const via: WitnessVia = signedInId
+    const via: WitnessVia = req.answering?.sawEmailCode ? 'email-code' : signedInId
       ? (LOGIN_VIAS.includes(req.user?.via as WitnessVia) ? (req.user!.via as WitnessVia) : 'none')
       : attributionClientIssuer ? 'client-key' : 'none';
 
@@ -827,7 +832,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // Exact-duplicate detection (subject + issuerId + claim + sourceURI + statement).
     // Legacy: replace:true with no explicit id deletes this exact duplicate; the
     // key is unique, so this is unambiguous. Without replace -> 409.
-    if (!replaceTarget) {
+    // What a signer adds can differ in its object alone; prepareAddition looks for repeats.
+    if (!replaceTarget && !answering?.addsTo) {
       const exactDuplicate = await prisma.claim.findFirst({
         where: {
           subject: claimData.subject,
@@ -888,12 +894,12 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         proof = await signWitnessedClaim(
           claimData,
           {
-            actor: userDid || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
+            actor: (!answering?.sawEmailCode && userDid) || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
             via: keptClientProof ? 'ethereum-signature' : via,
             ...(answering?.addsTo && { signerOf: claimUri(answering.addsTo) }),
             ...(answering && claimData.author && { typedName: claimData.author }),
           },
-          signedInId ?? undefined
+          answering?.sawEmailCode ? undefined : signedInId ?? undefined
         );
       } catch (error) {
         console.error("Warning: Failed to sign claim:", error);
@@ -1336,7 +1342,8 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     const response = {
       success: true,
       claim,
-      images: images.map(formatMediaRecord)
+      images: images.filter((image) => !isDrawnName(image)).map(formatMediaRecord),
+      ...drawnNameOf(images)
     };
 
     console.log('=== Response being sent ===');
@@ -1474,9 +1481,9 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     // Get images for all claims
     const claimIds = claims.map(claim => claim.id);
     console.log('Fetching images for claims...');
-    const allImages = await prisma.image.findMany({
+    const allImages = (await prisma.image.findMany({
       where: { claimId: { in: claimIds } }
-    });
+    })).filter((image) => !isDrawnName(image));
     
     console.log(`Found ${allImages.length} total images`);
     
@@ -1516,9 +1523,9 @@ export async function getClaimsBySubject(req: Request, res: Response) {
       // Get images for endorsements
       const endorsementIds = endorsements.map(e => e.id);
       if (endorsementIds.length > 0) {
-        const endorsementImagesRaw = await prisma.image.findMany({
+        const endorsementImagesRaw = (await prisma.image.findMany({
           where: { claimId: { in: endorsementIds } }
-        });
+        })).filter((image) => !isDrawnName(image));
 
         // Group endorsement images
         endorsementImages = endorsementImagesRaw.reduce((acc, img) => {

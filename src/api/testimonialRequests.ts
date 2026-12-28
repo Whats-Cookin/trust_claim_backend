@@ -5,7 +5,8 @@ import path from 'path';
 import sharp from 'sharp';
 import { prisma } from '../lib/prisma';
 import { getVerifiedClient } from '../lib/clientAuth';
-import { hashKey, makeKey, typedName, webLink } from '../lib/requests';
+import { hashKey, makeKey, typedName } from '../lib/requests';
+import { webLink } from '../lib/webLink';
 import { viewNamed } from '../views';
 
 // Unambiguous alphabet: no 0/O/1/l/I, so a token survives being read aloud or
@@ -124,7 +125,7 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
 async function createViewRequest(route: string, userId: number | null, clientUri: string | null, req: Request, res: Response): Promise<any> {
   const name = typedName(req.body?.name);
   if (!name) return res.status(400).json({ field: 'name', error: 'Enter a name' });
-  const link = webLink(req.body?.link);
+  const link = await webLink(req.body?.link);
   if (!link) return res.status(400).json({ field: 'link', error: 'Enter a link, like linkedin.com/in/you' });
 
   const key = makeKey();

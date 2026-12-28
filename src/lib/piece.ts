@@ -4,8 +4,10 @@
 import type { Claim } from '@prisma/client';
 import { prisma } from './prisma';
 import type { Crop } from '../views';
-import { isVideo, knownStill, videoStill } from './media';
+import { isSharedMail } from './emailCodes';
+import { isDrawnName, isVideo, knownStill, videoStill } from './media';
 import { claimUri, shortLink, signerUri } from './requests';
+import { serverDid } from './userIdentity';
 import { getBaseUrl } from './validators';
 
 export interface Piece {
@@ -22,8 +24,13 @@ export interface Piece {
   name: string;
   /** A link the signer gave. */
   link: string | null;
-  /** Set only when the server saw the signer sign in. */
-  signIn: { with: string; link: string | null } | null;
+  /** Only sign-ins the server saw the signer make. */
+  signIns: { with: string; link: string | null }[];
+  /** Where a code emailed to the signer came back from: the part after the @, never the address.
+   *  shared: anyone can have an address there, so it says nothing about an organization. */
+  emails: { domain: string; shared: boolean; when: string }[];
+  /** Their name in their own hand. */
+  drawnName: string | null;
   on: { name: string; link: string };
   when: string;
   video: { url: string; still: string; seconds: number | null; ratio: number | null; crop?: Crop } | null;
@@ -33,7 +40,8 @@ export interface Piece {
   version: number;
 }
 
-const SIGN_INS: Record<string, string> = {
+/** Sign-ins that show an account elsewhere. An email and password here shows nothing. */
+export const SIGN_INS: Record<string, string> = {
   'google-oauth': 'Google',
   'bluesky-oauth': 'Bluesky',
   'github-oauth': 'GitHub',
@@ -41,7 +49,7 @@ const SIGN_INS: Record<string, string> = {
 };
 
 /** The sign-in this server witnessed when the claim was made, from its signed proof. */
-function witnessedSignIn(claim: Claim): Piece['signIn'] {
+function witnessedSignIn(claim: Claim): Piece['signIns'][number] | null {
   if (!claim.proof || !claim.issuerId) return null;
   let witness: { via?: string; actor?: string } | undefined;
   try {
@@ -58,6 +66,16 @@ function witnessedSignIn(claim: Claim): Piece['signIn'] {
 const STILL_WAIT_MS = 5000;
 const within = <T>(ms: number, work: Promise<T>): Promise<T | null> =>
   Promise.race([work.catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), ms))]);
+
+const day = (date: Date) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date);
+
+/** The claim this server makes when a code it emailed to a signer comes back (api/requestViews). */
+export const EMAIL_CLAIM = { claim: 'HAS_ACCOUNT', aspect: 'email' };
+function emailShown(claim: Claim): Piece['emails'][number] | null {
+  if (claim.claim !== EMAIL_CLAIM.claim || claim.aspect !== EMAIL_CLAIM.aspect || claim.issuerId !== serverDid() || !claim.object) return null;
+  const domain = new URL(claim.object).hostname;
+  return { domain, shared: isSharedMail(domain), when: day(claim.effectiveDate ?? claim.createdAt) };
+}
 
 const isWeb = (uri: string | null | undefined): uri is string => !!uri && /^https?:\/\//i.test(uri);
 const isAccount = (uri: string) => /\/users?\/\d+$/.test(uri);
@@ -80,10 +98,10 @@ export async function loadPiece(id: number): Promise<Piece | null> {
   ]);
   const nodeName = (label: string) => claim.edges.find((e) => e.label === label)?.endNode?.name?.trim() || null;
 
-  const givenLink = added.filter((c) => c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object)).pop()?.object ?? null;
+  const givenLink = added.filter((c) => c.claim === 'SAME_AS' && c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object)).pop()?.object ?? null;
   const source = isWeb(claim.sourceURI) && claim.sourceURI !== signerUri(id) && !isAccount(claim.sourceURI) ? claim.sourceURI : null;
   const video = media.find(isVideo);
-  const photo = media.find((m) => !isVideo(m));
+  const photo = media.find((m) => !isVideo(m) && !isDrawnName(m));
   const still = video ? knownStill(video) ?? (await within(STILL_WAIT_MS, videoStill(video))) : null;
   const view = answer?.request.view ?? null;
   const version = Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...added.map((c) => c.id));
@@ -97,9 +115,11 @@ export async function loadPiece(id: number): Promise<Piece | null> {
     stars: claim.stars || null,
     name: claim.author?.trim() || nodeName('source') || (source ? shortLink(source) : ''),
     link: givenLink ?? source,
-    signIn: [claim, ...added].map(witnessedSignIn).filter(Boolean).pop() ?? null,
+    signIns: [...new Map([claim, ...added].flatMap((c) => witnessedSignIn(c) ?? []).map((s) => [s.with, s])).values()],
+    emails: [...new Map(added.flatMap((c) => emailShown(c) ?? []).map((e) => [e.domain, e])).values()],
+    drawnName: media.find(isDrawnName)?.url ?? null,
     on: { name: answer?.request.subjectName || nodeName('subject') || shortLink(claim.subject), link: claim.subject },
-    when: new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(claim.effectiveDate ?? claim.createdAt),
+    when: day(claim.effectiveDate ?? claim.createdAt),
     video: video
       ? {
           url: video.url,

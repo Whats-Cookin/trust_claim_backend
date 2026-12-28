@@ -30,6 +30,20 @@ export function clientIp(req: Request): string {
   return peer;
 }
 
+/** Counts one call under `key`. The seconds to wait when there are too many, or null. */
+export function overLimit(key: string, max: number, windowMs: number): number | null {
+  const now = Date.now();
+  if (buckets.size > 10000) sweep(now);
+  const existing = buckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return null;
+  }
+  if (existing.count >= max) return Math.ceil((existing.resetAt - now) / 1000);
+  existing.count += 1;
+  return null;
+}
+
 /**
  * Cheap per-IP limiter for the routes a stranger can reach without a login.
  * Not a defence against a determined attacker with many addresses — it keeps a
@@ -44,19 +58,8 @@ export function rateLimit(opts: {
   html?: boolean;
 }) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const now = Date.now();
-    if (buckets.size > 10000) sweep(now);
-
-    const ip = clientIp(req);
-    const key = `${opts.name}:${opts.key ? opts.key(req) : ip}`;
-    const existing = buckets.get(key);
-
-    if (!existing || existing.resetAt <= now) {
-      buckets.set(key, { count: 1, resetAt: now + opts.windowMs });
-      return next();
-    }
-    if (existing.count >= opts.max) {
-      const seconds = Math.ceil((existing.resetAt - now) / 1000);
+    const seconds = overLimit(`${opts.name}:${opts.key ? opts.key(req) : clientIp(req)}`, opts.max, opts.windowMs);
+    if (seconds !== null) {
       res.set('Retry-After', String(seconds));
       if (opts.html) {
         return res
@@ -72,7 +75,6 @@ export function rateLimit(opts: {
       }
       return res.status(429).json({ error: 'Too many requests, please wait a moment' });
     }
-    existing.count += 1;
-    next();
+    return next();
   };
 }

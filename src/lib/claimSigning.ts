@@ -8,12 +8,13 @@
 import crypto from 'crypto';
 import { Claim } from '@prisma/client';
 import { LinkedClaim, prepareForSigning } from './sign-linked-claim';
-import { custodialSigner } from './userIdentity';
+import { custodialSigner, serverDid } from './userIdentity';
 
 export type WitnessVia =
   | 'google-oauth' | 'github-oauth' | 'linkedin-oauth' | 'bluesky-oauth'
   | 'password' | 'ethereum-signature' | 'client-key'
   | 'magic-link' // held a single-use link emailed to the actor
+  | 'email-code' // typed back a single-use code emailed to an address of theirs
   | 'none';
 
 export interface Witness {
@@ -83,7 +84,7 @@ export async function signWitnessedClaim(
     proofPurpose: 'assertionMethod',
     authenticationMethod: witness.via,
     issuer: claim.issuerId || null,
-    issuerLevel: issuerLevel(witness.via, false),
+    issuerLevel: issuerLevel(witness.via, claim.issuerId === serverDid()),
     witness: fullWitness,
   };
   if (signer.privateKey.asymmetricKeyType !== 'ed25519') throw new Error('signing key must be ed25519');

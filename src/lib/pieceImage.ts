@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import type { OverlayOptions } from 'sharp';
 import type { Crop, RequestView } from '../views';
 import { prisma } from './prisma';
-import { isVideo, videoStill } from './media';
+import { isDrawnName, isVideo, videoStill } from './media';
 import { Piece } from './piece';
 import { qrSvg } from './qr';
 import { shortLink } from './requests';
@@ -40,6 +40,20 @@ const ink = (s: string, color: string, bold = false) => `<span foreground="${col
 const svg = (width: number, height: number, body: string) =>
   Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${body}</svg>`);
 
+/** The signer's drawn name at a set height. */
+async function drawnName(url: string, maxWidth: number, height: number): Promise<Block | null> {
+  const reply = await fetch(url).catch(() => null);
+  if (!reply?.ok) return null;
+  const { data, info } = await sharp(Buffer.from(await reply.arrayBuffer())).resize({ width: Math.round(maxWidth), height: Math.round(height), fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+/** What the server saw for itself, in the page's own words (requestPath/PieceView.tsx). */
+const proofLines = (piece: Piece): string[] => [
+  ...(piece.signIns.length ? [`Signed in with ${piece.signIns.map((s) => s.with).join(' and ')}`] : []),
+  ...piece.emails.map((e) => (e.shared ? `${e.domain} email` : `Email at ${e.domain}`)),
+];
+
 /** The white card: words, who, when, and the QR code. `s` scales the page's own sizes. */
 async function card(piece: Piece, width: number, s: number, maxWords: number): Promise<Block> {
   const padX = Math.round(26 * s);
@@ -56,9 +70,10 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
   const quoteSize = words.length > 420 ? 16 : 20;
   const stars = piece.stars ? await text(ink('★'.repeat(piece.stars), '#ffc107'), 'ui', 19 * s, column) : null;
   const quote = words ? await text(ink(`“${words}”`, INK), 'prose', quoteSize * s, column, Math.round(6 * s)) : null;
-  const who = [await text(`${ink(piece.name, INK, true)}${ink(` on ${piece.on.name}`, GRAY)}`, 'ui', 17 * s, footColumn)];
+  const hand = piece.drawnName ? await drawnName(piece.drawnName, footColumn, 58 * s) : null;
+  const who = [...(hand ? [hand] : []), await text(`${ink(piece.name, INK, true)}${ink(` on ${piece.on.name}`, GRAY)}`, 'ui', 17 * s, footColumn)];
   if (piece.link) who.push(await text(ink(cut(shortLink(piece.link), 60), GRAY), 'ui', 14 * s, footColumn));
-  if (piece.signIn) who.push(await text(ink(`Signed in with ${piece.signIn.with}`, GRAY), 'ui', 14 * s, footColumn));
+  for (const line of proofLines(piece)) who.push(await text(ink(line, GRAY), 'ui', 14 * s, footColumn));
   who.push(await text(ink(piece.when, GRAY), 'ui', 14 * s, footColumn));
 
   const gap = Math.round(9 * s);
@@ -118,7 +133,7 @@ async function stillOf(piece: Piece): Promise<Buffer | null> {
     const still = await videoStill(video);
     return still ? fs.readFileSync(still.file) : null;
   }
-  const photo = media[0];
+  const photo = media.find((m) => !isDrawnName(m));
   if (!photo) return null;
   if (photo.url.startsWith('data:')) return Buffer.from(photo.url.split(',')[1] ?? '', 'base64');
   const reply = await fetch(photo.url).catch(() => null);
@@ -196,7 +211,7 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
   if (example && still) {
     // As on the page: the picture, and the card over its lower edge.
     const [left, width] = [640, W - 640];
-    const face = await card({ ...example, link: null, signIn: null }, width - 56, 1.05, 170);
+    const face = await card({ ...example, link: null, signIns: [], emails: [], drawnName: null }, width - 56, 1.05, 170);
     const top = H - face.height - 30;
     layers.push({ input: svg(width, H, `<rect width="${width}" height="${H}" fill="${SKY}"/>`), left, top: 0 });
     layers.push({ input: await fill(still, width, top + 56, example.video?.crop), left, top: 0 });

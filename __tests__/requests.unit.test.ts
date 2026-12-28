@@ -2,20 +2,47 @@ jest.mock('../src/lib/prisma', () => ({ prisma: {} }));
 const trust = { canWrite: false };
 jest.mock('../src/lib/trustScore', () => ({ trustScore: jest.fn(async () => trust) }));
 
-import { holdForAnswer, keyHash, makeKey, signerUri, typedName, webLink } from '../src/lib/requests';
+import { holdForAnswer, keyHash, makeKey, signerUri, typedName } from '../src/lib/requests';
+import { webLink } from '../src/lib/webLink';
+import { canSendCodes, emailAddress, isSharedMail } from '../src/lib/emailCodes';
+import { inkPicture } from '../src/lib/media';
 import { viewNamed, viewRoutes } from '../src/views';
 
-describe('webLink', () => {
+describe('webLink: one address for one page', () => {
+  const anyHost = async () => true;
   it.each([
-    ['linkedin.com/in/me', 'https://linkedin.com/in/me'],
-    [' https://www.LinkedIn.com/in/me/?utm_source=share&utm_medium=ios ', 'https://www.linkedin.com/in/me/'],
-    ['example.org', 'https://example.org'],
-    ['http://example.org/a?b=1', 'http://example.org/a?b=1'],
-  ])('reads %s', (typed, uri) => expect(webLink(typed)).toBe(uri));
+    'linkedin.com/in/ada',
+    'www.linkedin.com/in/ada/',
+    'http://linkedin.com/in/ada/',
+    'https://LinkedIn.com/in/Ada',
+    'HTTPS://WWW.LINKEDIN.COM/in/ada',
+    'uk.linkedin.com/in/ada',
+    'https://www.linkedin.com/mwlite/in/ada',
+    'https://www.linkedin.com/in/ada/details/experience/',
+    'https://www.linkedin.com/in/ada?utm_source=share_via&utm_content=profile&utm_medium=member_ios',
+    'https://www.linkedin.com/in/ada/?utm_source=share&utm_campaign=share_via&utm_content=profile&utm_medium=android_app',
+    ' https://www.linkedin.com/in/ada?trk=public_profile#about ',
+  ])('LinkedIn: %s', async (typed) => expect(await webLink(typed, anyHost)).toBe('https://www.linkedin.com/in/ada/'));
 
+  it.each(['example.org/ada', 'www.example.org/ada/', 'http://Example.org/ada', 'https://EXAMPLE.org/ada/?utm_source=x&fbclid=1'])('elsewhere: %s', async (typed) =>
+    expect(await webLink(typed, anyHost)).toBe('https://example.org/ada')
+  );
+  it('keeps what makes the page a different page', async () => {
+    expect(await webLink('example.org/a?b=1&utm_source=x', anyHost)).toBe('https://example.org/a?b=1');
+    expect(await webLink('github.com/Ada', anyHost)).toBe('https://github.com/Ada');
+    expect(await webLink('https://example.org/', anyHost)).toBe('https://example.org');
+  });
+  it('writes a name in another script one way', async () => {
+    const one = 'https://www.linkedin.com/in/%D9%85%D8%AD%D9%85%D8%AF/';
+    for (const typed of ['linkedin.com/in/محمد', 'linkedin.com/in/%d9%85%d8%ad%d9%85%d8%af']) expect(await webLink(typed, anyHost)).toBe(one);
+  });
+  it('keeps www for a site that answers only there, however it was typed', async () => {
+    const onlyWww = async (host: string) => host.startsWith('www.');
+    for (const typed of ['ada.example', 'www.ada.example']) expect(await webLink(typed, onlyWww)).toBe('https://www.ada.example');
+  });
   it.each(['', 'me', 'not a link', 'me@example.org', 'mailto:me@example.org', 'javascript:alert(1)', 'data:text/html,x', 'localhost:3000', null, 5])(
     'refuses %s',
-    (typed) => expect(webLink(typed)).toBeNull()
+    async (typed) => expect(await webLink(typed, anyHost)).toBeNull()
   );
 });
 
@@ -49,4 +76,27 @@ describe('views', () => {
     expect(viewNamed('constructor')).toBeNull();
   });
   it('names a signer without naming a person', () => expect(signerUri(7)).toMatch(/\/claims\/7\?signer$/));
+});
+
+describe('email', () => {
+  it('reads an address and the part that shows', () => expect(emailAddress(' Ada.L+x@Mail.Example.ORG ')).toEqual({ address: 'Ada.L+x@mail.example.org', domain: 'mail.example.org' }));
+  it.each(['ada', 'ada@example', 'a b@example.org', 'a@example.org\nBcc: b@example.org', 'a@example.org,b@example.org', '<a@example.org>', 'a@-x.org', undefined])('refuses %s', (typed) =>
+    expect(emailAddress(typed)).toBeNull()
+  );
+  it('knows mail that anyone can have', () => {
+    expect(['gmail.com', 'outlook.com', 'yahoo.fr', 'hey.com', 'mailinator.com'].filter((d) => !isSharedMail(d))).toEqual([]);
+    expect(isSharedMail('example.org')).toBe(false);
+  });
+  it('offers no code without mail settings', () => {
+    delete process.env.EMAIL_HOST;
+    expect(canSendCodes()).toBe(false);
+  });
+});
+
+describe('a drawn name', () => {
+  it('becomes a picture cut to its ink', async () => {
+    const picture = await inkPicture('M40.0 150.0Q80.0 20.0 120.0 100.0L300.0 60.0');
+    expect(picture!.subarray(1, 4).toString()).toBe('PNG');
+  });
+  it.each(['', 'M1 1', 'M10 10L11 10', 'M0 0"/><script>', '<svg/>', 'M'.repeat(60001), null])('refuses %s', async (path) => expect(await inkPicture(path)).toBeNull());
 });

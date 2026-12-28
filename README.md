@@ -270,6 +270,15 @@ LT_MEDIA_READ_URLS=''
 # Request views (src/views): the saved claim shown as the example on /endorsement. Unset: no example.
 ENDORSEMENT_EXAMPLE_CLAIM=''
 
+# Mail account for the code a signer can have sent to their address. Unset EMAIL_HOST or DEFAULT_FROM_EMAIL: not offered.
+EMAIL_HOST=''
+EMAIL_PORT='587'
+EMAIL_HOST_USER=''
+EMAIL_HOST_PASSWORD=''
+EMAIL_USE_TLS='1'   # 0 only for a local mail catcher
+EMAIL_USE_SSL='0'   # 1 for port 465
+DEFAULT_FROM_EMAIL=''
+
 DATA_PIPELINE_MS='http://trust-claim-data-pipeline:5000'
 ```
 
