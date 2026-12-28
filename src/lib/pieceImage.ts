@@ -71,7 +71,7 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
   const stars = piece.stars ? await text(ink('★'.repeat(piece.stars), '#ffc107'), 'ui', 19 * s, column) : null;
   const quote = words ? await text(ink(`“${words}”`, INK), 'prose', quoteSize * s, column, Math.round(6 * s)) : null;
   const hand = piece.drawnName ? await drawnName(piece.drawnName, footColumn, 58 * s) : null;
-  const room = beside ? inner : footColumn;
+  const room = beside && words ? inner : footColumn;
   const small = [...(piece.link ? [cut(shortLink(piece.link), 60)] : []), ...proofLines(piece), piece.when];
   const who = [
     ...(hand ? [hand] : []),
@@ -87,7 +87,7 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
     layers.push({ input: block.data, left: padX, top: y });
     y += block.height + Math.round(20 * s);
   }
-  // As on the page: who said it stands beside the code when that fits on its lines, else under it.
+  // As on the page: after the words, who said them stands beside the code when that fits, else under it.
   const besideTop = padTop - Math.round(4 * s);
   if (who.some((block) => block.width > footColumn)) y = Math.max(y, besideTop + qrSize + gap);
   const qrTop = beside ? besideTop : y;
