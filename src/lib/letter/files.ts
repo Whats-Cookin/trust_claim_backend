@@ -267,6 +267,16 @@ function roomBelow(rows: boolean[], tall: number, air: number): number | null {
   return null;
 }
 
+/**
+ * Where the code stands, on the right. When no line of the letter reaches that far there is nothing
+ * for it to come after, so it stands beside the signature, or under the last line.
+ */
+function roomBeside(seen: Seen, rows: boolean[], tall: number, signedAt?: number): number | null {
+  if (rows.some(Boolean)) return roomBelow(rows, tall, AIR.code);
+  const lowest = rows.length - EDGE - tall - AIR.code;
+  return Math.min(signedAt ?? seen.rows(0, seen.width).lastIndexOf(true) + 1, lowest);
+}
+
 /** Programs inside a PDF run when it is opened. A letter has no use for them. */
 function dropPrograms(doc: PDFDocument): void {
   for (const name of ['OpenAction', 'AA']) doc.catalog.delete(PDFName.of(name));
@@ -327,7 +337,7 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
     }
     const code = await strip('code', 0);
     const x = box.width - right - code.width;
-    const down = seen && roomBelow(seen.rows(x - 8, x + code.width + 8), code.height, AIR.code);
+    const down = seen && roomBeside(seen, seen.rows(x - 8, x + code.width + 8), code.height, gap?.top);
     if (down === null) putOnNewPage(code);
     else put(code, x, down + AIR.code);
   } else {

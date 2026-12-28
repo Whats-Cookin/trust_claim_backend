@@ -46,6 +46,14 @@ describe('signing a PDF', () => {
     // Somebody else's name goes under it, in full.
     expect((await words('Ada Lovelace')).match(/Lovelace/g)).toHaveLength(2);
   });
+  it.each([false, true])('keeps a letter of short lines on its page (signed before: %s)', async (signed) => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    [['To whom it may concern,', 700], ['I recommend her.', 670], ['Sincerely,', 640], ['Grace Hopper', 580]].forEach(([line, y]) => page.drawText(line as string, { x: 72, y: y as number, size: 11 }));
+    const pages = await pagePictures(await signPdf(Buffer.from(await doc.save()), { ...by, signed }, marks));
+    expect(pages).toHaveLength(1);
+    expect(pages[0].text).toContain('example.org/letter/77');
+  });
   it('adds the code alone when their signature is there already', async () => {
     const [page] = await pagePictures(await signPdf(await pdf(...lines(720, 400)), { ...by, signed: true }, marks));
     expect(page.text).not.toContain('Grace Hopper');
