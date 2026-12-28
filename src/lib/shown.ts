@@ -463,7 +463,8 @@ function showNode(row: Row, { withheld, opened }: Seen): void {
   if ((row.exposure && row.exposure !== 'PUBLIC') || withheld.ids.has(row.id)) return put(row, { nodeUri: greyUri(row.id), ...GREY, exposure: row.exposure === 'PUBLIC' ? 'PRIVATE' : row.exposure });
   for (const picture of ['image', 'thumbnail']) if (withheld.inFile(row[picture])) row[picture] = null;
   const naming = opened.includes(row.claimId) ? null : withheld.naming(row.claimId);
-  if (naming) put(row, { descrip: withheld.unnamed(row.descrip, naming), ...(isRecord(row.nodeUri) && { nodeUri: claimUri(row.claimId) }) });
+  // Its picture is the claim's first file, whatever that is: a letter's has the name in its address. The files themselves are under showFile.
+  if (naming) put(row, { descrip: withheld.unnamed(row.descrip, naming), image: null, thumbnail: null, ...(isRecord(row.nodeUri) && { nodeUri: claimUri(row.claimId) }) });
 }
 
 /** A file as everyone sees it, or false when it says who a withheld node is: a letter to or from it, its name in its own hand. */
@@ -486,7 +487,7 @@ const reachesRecords = (where: any): boolean =>
 /** The claim whose ends decide what this row shows, when they are not in it. */
 function claimToLearn(model: string, row: Row, withheld: Withheld): number | null {
   if (model === 'Claim') return withheld.namingOf(row) ? row.id ?? null : null; // for the names in its words
-  if (model === 'Node') return row.descrip || isRecord(row.nodeUri) ? row.claimId ?? null : null;
+  if (model === 'Node') return row.descrip || row.image || row.thumbnail || isRecord(row.nodeUri) ? row.claimId ?? null : null;
   return model === 'Image' ? row.claimId ?? null : null;
 }
 

@@ -225,6 +225,7 @@ live('nothing private comes out', () => {
     form.append('document', new Blob([Buffer.from(await sheet.save())], { type: 'application/pdf' }), 'Letter.pdf');
     const { document } = (await ask(`/api/testimonial-requests/${onPaper.token}/document`, { method: 'PUT', body: form, headers: wrote.pdf.asker })).json;
     open.pdf = (await post(`/api/testimonial-requests/${onPaper.token}/answers`, { file: document.digest, name: 'A Writer' }, wrote.pdf.signer)).json.claim.id;
+    for (const id of [open.written, open.pdf]) await pipeline(id); // which gives the claim's node its file as a picture
     await db.query(`UPDATE "Node" SET exposure = 'PRIVATE' WHERE id = $1`, [nodes.hidden]);
     // A claim that names it, published before, and what somebody said of that claim.
     open.record = await publicClaim({ subject: node.nodeUri, statement: `${node.name} was here` });
@@ -480,6 +481,9 @@ live('nothing private comes out', () => {
       expect(tellsIn({ text } as Reply)).toEqual([]);
       const { document } = (await ask(`/api/claims/${id}`)).json;
       expect(document).toBeUndefined();
+      const inGraph = await ask(`/api/claim_graph/${id}`);
+      expect(inGraph.json.nodes.find((n: any) => n.claimId === id)).toMatchObject({ nodeUri: pageOf(id), image: null });
+      expect(tellsIn(inGraph)).toEqual([]);
       const rows = (await db.query('SELECT id FROM "Image" WHERE "claimId" = $1', [id])).rows;
       for (const at of [`/api/claims/${id}/letter.pdf`, `/api/claims/${id}/letter/1.jpg`, ...rows.flatMap((r: any) => [`/api/images/${r.id}`, `/api/images/${r.id}/metadata`])]) {
         expect([at, (await ask(at)).status]).toEqual([at, 404]);
