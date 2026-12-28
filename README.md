@@ -287,6 +287,9 @@ LETTER_EXAMPLE_CLAIM=''
 TESTIMONIAL_EXAMPLE_CLAIM=''
 TESTIMONIAL_NONPROFIT_EXAMPLE_CLAIM=''
 
+# Accounts that may not sign in or post, by id: '283,290'
+LT_BLOCKED_USERS=''
+
 # Mail account for the code a signer can have sent to their address. Unset EMAIL_HOST or DEFAULT_FROM_EMAIL: not offered.
 EMAIL_HOST=''
 EMAIL_PORT='587'

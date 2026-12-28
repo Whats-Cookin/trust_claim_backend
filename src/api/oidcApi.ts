@@ -4,6 +4,7 @@
 // federated in through the existing frontend login (Google / Bluesky / etc.);
 // this layer issues standard OIDC codes/tokens and a trust signal on top.
 
+import { isBlocked } from '../lib/blockedUsers';
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -56,7 +57,7 @@ function sessionUserId(req: Request): number | null {
   try {
     const decoded = jwt.verify(token, ACCESS_SECRET()) as any;
     if (decoded.type !== 'idp_session') return null;
-    return Number(decoded.userId);
+    return isBlocked(decoded.userId) ? null : Number(decoded.userId);
   } catch {
     return null;
   }

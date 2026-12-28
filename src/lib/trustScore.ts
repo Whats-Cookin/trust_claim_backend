@@ -9,6 +9,7 @@
 // (link accounts, prove a domain, collect endorsements), but cannot post
 // arbitrary claims.
 
+import { isBlocked } from './blockedUsers';
 import { prisma } from './prisma';
 import { resolveTrustSignal } from './oidc';
 import { userIssuerAliases } from './userIdentity';
@@ -40,6 +41,7 @@ const DOMAIN_CAP = 60;
 
 /** Evidence that does not depend on anyone else's score. */
 async function baseEvidence(userId: number): Promise<TrustEvidence[]> {
+  if (isBlocked(userId)) return [];
   const [user, proofs, did, domains, signal] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { authType: true } }),
     prisma.userEmailProof.findMany({ where: { userId } }),

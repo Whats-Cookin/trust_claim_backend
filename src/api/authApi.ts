@@ -9,6 +9,7 @@ import { recordProvenDid, custodialDidDocument } from '../lib/userIdentity';
 import bcrypt from 'bcryptjs';
 import { generateVerificationToken } from './linkedin/verifyProfile';
 import { AtprotoOAuth } from '../services/atprotoOAuth';
+import { isBlocked } from '../lib/blockedUsers';
 import { requireSecret } from '../lib/secrets';
 import { normalizeAddress, issueWalletChallenge, verifyWalletChallenge } from '../lib/walletAuth';
 
@@ -27,6 +28,7 @@ export type LoginVia =
   | 'password' | 'ethereum-signature';
 
 function generateTokens(userId: number, via: LoginVia, did?: string) {
+  if (isBlocked(userId)) throw new Error(`Account ${userId} is blocked`);
   const accessToken = jwt.sign(
     { userId: userId.toString(), type: 'access', did, via },
     ACCESS_SECRET(),
@@ -183,7 +185,7 @@ export async function login(req: Request, res: Response): Promise<Response | voi
     // Same bcrypt work whether or not the account exists, so response time
     // doesn't reveal which emails are registered.
     const validPassword = await bcrypt.compare(String(password), user?.passwordHash || DUMMY_HASH);
-    if (!user || !user.passwordHash) {
+    if (!user || !user.passwordHash || isBlocked(user.id)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
     if (!validPassword) {

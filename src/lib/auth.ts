@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { isBlocked } from './blockedUsers';
 import { requireSecret } from './secrets';
 import type { Answering } from './requests';
 
@@ -25,6 +26,7 @@ export function verifyToken(req: AuthRequest, res: Response, next: NextFunction)
   try {
     const decoded = jwt.verify(token, requireSecret('ACCESS_SECRET')) as any;
     if (decoded.type !== 'access') throw new Error('not an access token');
+    if (isBlocked(decoded.userId || decoded.id)) return res.status(401).json({ error: 'Invalid token' });
     req.user = {
       id: decoded.userId || decoded.id,
       email: decoded.email,
@@ -52,6 +54,7 @@ export function optionalToken(req: AuthRequest, res: Response, next: NextFunctio
   try {
     const decoded = jwt.verify(token, requireSecret('ACCESS_SECRET')) as any;
     if (decoded.type !== 'access') throw new Error('not an access token');
+    if (isBlocked(decoded.userId || decoded.id)) return res.status(401).json({ error: 'Invalid token' });
     req.user = {
       id: decoded.userId || decoded.id,
       email: decoded.email,
