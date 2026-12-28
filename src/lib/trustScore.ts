@@ -17,6 +17,15 @@ import { findLinkedSubjects } from '../api/identity';
 
 export const WRITE_THRESHOLD = Number(process.env.LT_TRUST_WRITE_MIN || 20);
 
+/**
+ * The score this account needs to post. Accounts made from id LT_TRUST_NEW_FROM on need more than a
+ * verified email, which anyone can have in a minute. Read at use: dotenv loads after imports.
+ */
+export function writeThreshold(userId: number): number {
+  const newFrom = Number(process.env.LT_TRUST_NEW_FROM || Infinity);
+  return userId >= newFrom ? Number(process.env.LT_TRUST_WRITE_MIN_NEW || 25) : WRITE_THRESHOLD;
+}
+
 export interface TrustEvidence {
   kind: 'trust-root' | 'verified-email' | 'bluesky' | 'wallet' | 'github' | 'domain' | 'endorsement';
   points: number;
@@ -120,7 +129,7 @@ export async function trustScore(userId: number): Promise<TrustScore> {
     const endorser = await userIdFromIssuer(c.issuerId);
     if (!endorser || endorser === userId || counted.has(endorser)) continue;
     counted.add(endorser);
-    if (sum(await baseEvidence(endorser)) < WRITE_THRESHOLD) continue;
+    if (sum(await baseEvidence(endorser)) < writeThreshold(endorser)) continue;
     endorsementPoints += ENDORSEMENT_POINTS;
     evidence.push({ kind: 'endorsement', points: ENDORSEMENT_POINTS, detail: `endorsed by ${c.issuerId}` });
   }
@@ -133,7 +142,8 @@ export async function trustScore(userId: number): Promise<TrustScore> {
   if (!kinds.has('domain')) next.push('Prove you control a domain');
   if (!kinds.has('endorsement')) next.push('Get endorsed by someone already trusted here');
 
-  const value: TrustScore = { userId, score, threshold: WRITE_THRESHOLD, canWrite: score >= WRITE_THRESHOLD, evidence, next };
+  const threshold = writeThreshold(userId);
+  const value: TrustScore = { userId, score, threshold, canWrite: score >= threshold, evidence, next };
   cache.set(userId, { at: Date.now(), value });
   return value;
 }
