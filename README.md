@@ -68,7 +68,15 @@ npm run build    # pm2 watches for changes
 ## Request views
 
 A person asks with a link, someone answers, both keep the finished piece, and nobody needs an account.
-Each view is one definition in `src/views`: its route, its words, the claim type it saves, stars or not, its example.
+Each view is one definition in `src/views`: its route, its words, its colors, the claim type it saves, stars or not, its example.
+
+| View | Route | Saved as |
+|---|---|---|
+| Endorsement | `/endorsement` | `ENDORSES` |
+| Testimonial for a business | `/testimonial` | `rated` with stars, `ENDORSES` without |
+| Testimonial for a nonprofit | `/testimonial-nonprofit` | `ENDORSES` |
+
+Every view has the same pages:
 
 | Address | Page |
 |---|---|
@@ -79,7 +87,7 @@ Each view is one definition in `src/views`: its route, its words, the claim type
 This server renders these pages, so a link shows its own title and picture. nginx sends each view's route here:
 
 ```nginx
-location ~ ^/(endorsement)(/|$) { proxy_pass http://127.0.0.1:<PORT>; ... }
+location ~ ^/(endorsement|testimonial|testimonial-nonprofit)(/|$) { proxy_pass http://127.0.0.1:<PORT>; ... }
 ```
 
 Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-noto-core`, `fonts-noto-cjk`).
@@ -267,8 +275,10 @@ LT_STORAGE_CDN_URL='https://linkedtrust-dev.sfo3.cdn.digitaloceanspaces.com'
 # Storage to read video stills from but never write to, comma separated (a copy of the data keeps its old addresses)
 LT_MEDIA_READ_URLS=''
 
-# Request views (src/views): the saved claim shown as the example on /endorsement. Unset: no example.
+# Request views (src/views): the saved claim shown as the example on each ask page. Unset: no example.
 ENDORSEMENT_EXAMPLE_CLAIM=''
+TESTIMONIAL_EXAMPLE_CLAIM=''
+TESTIMONIAL_NONPROFIT_EXAMPLE_CLAIM=''
 
 # Mail account for the code a signer can have sent to their address. Unset EMAIL_HOST or DEFAULT_FROM_EMAIL: not offered.
 EMAIL_HOST=''

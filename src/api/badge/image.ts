@@ -193,15 +193,6 @@ export async function getBadgeImage(req: Request, res: Response): Promise<void> 
     return;
   }
 
-  // Check disk cache first
-  const cachePath = path.join(CACHE_DIR, `${claimId}.png`);
-  if (fs.existsSync(cachePath)) {
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.sendFile(cachePath);
-    return;
-  }
-
   try {
     const claim = await (prisma as any).claim.findUnique({
       where: { id: claimId }
@@ -209,6 +200,15 @@ export async function getBadgeImage(req: Request, res: Response): Promise<void> 
 
     if (!claim) {
       res.status(404).json({ error: 'Claim not found' });
+      return;
+    }
+
+    // A claim its signer corrected has the same id and a later date.
+    const cachePath = path.join(CACHE_DIR, `${claimId}-${claim.createdAt.getTime()}.png`);
+    if (fs.existsSync(cachePath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(cachePath);
       return;
     }
 

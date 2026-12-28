@@ -6,7 +6,7 @@ import { holdForAnswer, keyHash, makeKey, signerUri, typedName } from '../src/li
 import { webLink } from '../src/lib/webLink';
 import { canSendCodes, emailAddress, isSharedMail } from '../src/lib/emailCodes';
 import { inkPicture } from '../src/lib/media';
-import { viewNamed, viewRoutes } from '../src/views';
+import { quoted, viewNamed, viewRoutes } from '../src/views';
 
 describe('webLink: one address for one page', () => {
   const anyHost = async () => true;
@@ -74,6 +74,14 @@ describe('views', () => {
     expect(viewRoutes).toContain('endorsement');
     expect(viewNamed('endorsement')).toMatchObject({ claim: 'ENDORSES', stars: false });
     expect(viewNamed('constructor')).toBeNull();
+  });
+  it('gives stars to a business only', () =>
+    expect(viewRoutes.filter((route) => viewNamed(route)!.stars)).toEqual(['testimonial'])
+  );
+  it('quotes a statement word for word, or gives all of it', () => {
+    const said = 'We met in May. They fixed our roof in a day. It held.';
+    expect(quoted(said, { from: 'They fixed', to: 'a day.' })).toBe('They fixed our roof in a day.');
+    for (const none of [undefined, { from: 'Never said', to: 'a day.' }, { from: 'It held', to: 'a day.' }]) expect(quoted(said, none)).toBe(said);
   });
   it('names a signer without naming a person', () => expect(signerUri(7)).toMatch(/\/claims\/7\?signer$/));
 });

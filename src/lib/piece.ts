@@ -36,7 +36,7 @@ export interface Piece {
   video: { url: string; still: string; seconds: number | null; ratio: number | null; crop?: Crop } | null;
   photo: string | null;
   picture: string;
-  /** Changes when something is added, so no copy of a picture goes stale. */
+  /** Changes when something is added or corrected, so no copy of a picture goes stale. */
   version: number;
 }
 
@@ -104,7 +104,8 @@ export async function loadPiece(id: number): Promise<Piece | null> {
   const photo = media.find((m) => !isVideo(m) && !isDrawnName(m));
   const still = video ? knownStill(video) ?? (await within(STILL_WAIT_MS, videoStill(video))) : null;
   const view = answer?.request.view ?? null;
-  const version = Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...added.map((c) => c.id));
+  const signedAt = Math.floor(claim.createdAt.getTime() / 1000);
+  const version = signedAt + Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...added.map((c) => c.id));
 
   return {
     id,

@@ -5,6 +5,8 @@
 // To add a view: write its file, list it below, and send its route to this server in nginx.
 
 import { endorsement } from './endorsement';
+import { testimonial } from './testimonial';
+import { testimonialNonprofit } from './testimonialNonprofit';
 
 /** Which part of a video shows before it plays, in percent, as CSS object-position, scale and transform-origin. */
 export interface Crop {
@@ -15,15 +17,29 @@ export interface Crop {
   originY: number;
 }
 
+/** A view's own colors, as #rrggbb. The type, the logo and the buttons are LinkedTrust's in every view. */
+export interface Look {
+  /** Behind everything. */
+  paper: string;
+  /** Behind a finished piece: on the ask page, in the picture to keep, in a post. */
+  panel: string;
+  /** The small icons beside the steps, and the square behind each. */
+  mark: string;
+  tile: string;
+}
+
 export interface RequestView {
   /** Address of the ask page: /<route>. Its request links and finished pieces are below it. */
   route: string;
   /** Claim type its answers are saved as (LinkedClaims docs/field-reference.md). */
   claim: string;
-  /** Can the person answering give stars? A rating has them, an endorsement does not. */
+  /** Can the person answering give stars? They don't have to; an answer that has them is a rating, saved as `rated`. */
   stars: boolean;
-  /** A saved claim shown on the ask page. `quote` is a part of its statement, word for word. */
-  example?: { claimId: number; quote?: string; crop?: Crop };
+  /** Who asks: a person for themselves, or someone for an organization. */
+  about: 'PERSON' | 'ORGANIZATION';
+  look: Look;
+  /** A saved claim shown on the ask page. `quote` is the part of its statement from one phrase to the next, word for word. */
+  example?: { claimId: number; quote?: { from: string; to: string }; crop?: Crop };
   /** {name} is the person who asked. */
   words: {
     title: string;
@@ -33,6 +49,8 @@ export interface RequestView {
     name: string;
     link: string;
     linkHint: string;
+    /** When what they typed is not a link. */
+    linkWrong: string;
     asked: string;
     write: string;
     /** Subject line when it goes out from their own mail. */
@@ -48,9 +66,19 @@ export interface RequestView {
   post: { title: string; description: string };
 }
 
-const views: RequestView[] = [endorsement];
+/** Claim type of an answer with stars. Without them it is the view's own. */
+export const RATED = 'rated';
+
+const views: RequestView[] = [endorsement, testimonial, testimonialNonprofit];
 
 export const viewRoutes = views.map((v) => v.route);
+
+/** The part of a statement a view quotes, or all of it when that part is not there. */
+export function quoted(statement: string, quote?: { from: string; to: string }): string {
+  const start = quote ? statement.indexOf(quote.from) : -1;
+  const end = quote && start >= 0 ? statement.indexOf(quote.to, start) : -1;
+  return end >= 0 ? statement.slice(start, end + quote!.to.length) : statement;
+}
 
 export function viewNamed(route: unknown): RequestView | null {
   return views.find((v) => v.route === route) ?? null;

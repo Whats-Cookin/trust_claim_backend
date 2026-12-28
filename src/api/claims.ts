@@ -692,7 +692,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // this claim": an address of ours that names nobody. It is part of what gets signed,
     // so the claim's id is taken first.
     const answering = req.answering;
-    const answerId = answering && !answering.addsTo ? await nextClaimId() : null;
+    // An answer its signer corrects keeps its id, and with it its address.
+    const corrects = answering?.corrects ?? null;
+    const answerId = answering && !answering.addsTo ? corrects?.id ?? (await nextClaimId()) : null;
     const anonymousSigner = answerId && !signedInId ? signerUri(answerId) : null;
 
     // Prepare claim data
@@ -766,7 +768,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       const trust = await trustScore(signedInId);
       const aliases = await userIssuerAliases(signedInId);
       signerIsTrusted = trust.canWrite;
-      const answer = trust.canWrite ? null : answering ?? (await answerAllowed(req.body, subject));
+      // Correcting changes the words, not who can see them.
+      const answer = trust.canWrite && !corrects ? null : answering ?? (await answerAllowed(req.body, subject));
       if (answer) holdReason = answer.hold;
       if (!trust.canWrite && !isCredibilityClaim(claim, subject, object, aliases) && !answer) {
         return res.status(403).json({
@@ -812,7 +815,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const hasNewVideo = typeof videoUrl === 'string' && videoUrl.trim().length > 0;
 
     // Determine the claim to replace (delete + recreate), if any.
-    let replaceTarget: { id: number; issuerId: string | null } | null = null;
+    let replaceTarget: { id: number; issuerId: string | null } | null = corrects;
 
     // Preferred path: client names the exact claim id to replace — no guessing.
     if (replaceClaimId !== undefined && replaceClaimId !== null && replaceClaimId !== '') {
@@ -873,8 +876,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       }
     }
 
-    // Auth gate: only the SAME VERIFIED issuer may delete/replace a claim.
-    if (replaceTarget) {
+    // Auth gate: only the SAME VERIFIED issuer may delete/replace a claim. The signer of an
+    // answer proved it with their key (requestViews prepareCorrection), and its media stays at its id.
+    if (replaceTarget && !corrects) {
       if (!replaceTarget.issuerId || !verifiedIssuers.includes(replaceTarget.issuerId)) {
         return res.status(403).json({
           success: false,
@@ -899,6 +903,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             via: keptClientProof ? 'ethereum-signature' : via,
             ...(answering?.addsTo && { signerOf: claimUri(answering.addsTo) }),
             ...(answering && claimData.author && { typedName: claimData.author }),
+            ...(corrects?.proof && { corrects: JSON.parse(corrects.proof).created }),
           },
           answering?.sawEmailCode ? undefined : signedInId ?? undefined
         );
@@ -917,6 +922,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     let newClaim;
     try {
       newClaim = await prisma.$transaction(async (tx) => {
+        // Same address, same subject, same signer: a corrected claim keeps its place in the graph.
+        const edges = corrects ? await tx.edge.findMany({ where: { claimId: corrects.id } }) : [];
         if (replaceTarget) {
           const deletedEdges = await tx.edge.deleteMany({ where: { claimId: replaceTarget.id } });
           console.log(`Deleted ${deletedEdges.count} edges for claim ${replaceTarget.id}`);
@@ -932,7 +939,11 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             ON CONFLICT (claim_id) DO NOTHING
           `;
         }
-        if (answering) {
+        if (corrects) {
+          await tx.edge.createMany({ data: edges });
+          await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { descrip: graphText(created) } });
+        }
+        if (answering && !corrects) {
           await tx.requestAnswer.create({
             data: { claimId: created.id, requestId: answering.requestId, addsTo: answering.addsTo, signerKeyHash: answering.signerKeyHash }
           });
@@ -970,7 +981,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // claim is preserved when the new one collides with a different claim.
       if (e?.code === 'P2002') {
         // The same answer sent twice at once: the other one was saved.
-        const saved = answerId
+        const saved = answerId && !corrects
           ? await prisma.requestAnswer.findFirst({ where: { signerKeyHash: answering!.signerKeyHash, addsTo: null } })
           : null;
         if (saved) return res.status(200).json({ success: true, claim: { id: saved.claimId } });
@@ -1151,7 +1162,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // that genuinely knows the subject's name sends subjectName.
     // A held answer names nothing but its own signer: anyone can type any name beside any link.
     const heldAnswer = !!answering && !!holdReason;
-    if (answering) await nameSigner(newClaim);
+    if (answering) await nameSigner(newClaim, !!corrects);
     if (!heldAnswer) {
       await EntityDetector.processClaimEntities(newClaim, {
         sourceName: name,
@@ -1623,6 +1634,9 @@ async function nextClaimId(): Promise<number> {
   return Number(row.id);
 }
 
+/** A claim's words on its own node, as the graph pipeline writes them (claims_to_nodes make_description). */
+const graphText = (claim: Claim) => [claim.stars ? `${claim.stars} out of 5` : '', claim.statement].filter(Boolean).join('\n');
+
 // When a deleted claim was an answer, what its signer added goes with it.
 async function deleteAnswerParts(answerId: number): Promise<void> {
   const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] } });
@@ -1682,11 +1696,14 @@ async function releaseHeldClaim(subject: string, clientId: string | null, byTrus
  * The graph shows an answer's signer by the name they typed, not by a piece of their address with us.
  * The pipeline may have made the node first; a name it took from the address gives way, any other stays.
  */
-async function nameSigner(claim: Claim): Promise<void> {
+async function nameSigner(claim: Claim, corrected = false): Promise<void> {
   const nodeUri = claim.sourceURI;
   if (!claim.author || !nodeUri?.startsWith(`${getBaseUrl()}/`)) return;
   const known = await prisma.node.findUnique({ where: { nodeUri } });
-  if (known && !isPlaceholderName(nodeUri, known.name)) return;
+  // signerUri is one signer's address and nobody else's: the name there is theirs to correct.
+  const theirOwn = corrected && nodeUri === signerUri(claim.id);
+  if (known && !theirOwn && !isPlaceholderName(nodeUri, known.name)) return;
+  if (theirOwn) await prisma.uriEntity.updateMany({ where: { uri: nodeUri }, data: { name: claim.author } });
   const signer = { name: claim.author, entType: 'PERSON' as const };
   await prisma.node.upsert({ where: { nodeUri }, update: signer, create: { nodeUri, descrip: '', ...signer } });
 }

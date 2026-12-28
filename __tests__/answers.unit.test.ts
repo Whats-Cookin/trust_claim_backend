@@ -2,7 +2,8 @@
 const db: any = {
   claim: { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }: any) => ({ ...data })) },
   node: { findUnique: jest.fn(), upsert: jest.fn() },
-  requestAnswer: { create: jest.fn() },
+  requestAnswer: { create: jest.fn(), findFirst: jest.fn(async () => null) },
+  testimonialRequest: { findUnique: jest.fn() },
   oidcClient: { findUnique: jest.fn(async () => null) },
   $queryRaw: jest.fn(async () => [{ id: BigInt(77) }]),
   $executeRaw: jest.fn(),
@@ -17,6 +18,7 @@ jest.mock('../src/services/atprotoOAuth', () => ({ AtprotoOAuth: { authorize } }
 
 import { atprotoAuthorize } from '../src/api/authApi';
 import { createClaim } from '../src/api/claims';
+import { prepareAnswer } from '../src/api/requestViews';
 import { signWitnessedClaim } from '../src/lib/claimSigning';
 import { signerUri } from '../src/lib/requests';
 
@@ -57,6 +59,25 @@ describe('an answer', () => {
     const signer = { name: 'Grace Hopper', entType: 'PERSON' };
     expect(db.node.upsert).toHaveBeenCalledWith({ where: { nodeUri: signerUri(77) }, update: signer, create: { nodeUri: signerUri(77), descrip: '', ...signer } });
   });
+});
+
+describe('what an answer is saved as', () => {
+  const saved = async (view: string, sent: object) => {
+    db.requestAnswer.findFirst.mockResolvedValue(null);
+    db.testimonialRequest.findUnique.mockResolvedValue({ id: 1, view, subjectUri: 'https://example.org', subjectName: 'Example', expiresAt: null, createdById: null });
+    const req: any = { params: { token: 'abc123' }, headers: { 'x-lt-request-key': 'k'.repeat(32) }, body: { words: 'They fixed our roof', name: 'Grace Hopper', ...sent } };
+    await prepareAnswer(req, reply(), jest.fn());
+    const { claim, stars, score } = req.body;
+    return { claim, stars, score };
+  };
+  it.each([
+    ['testimonial', { stars: 5 }, { claim: 'rated', stars: 5, score: 1 }],
+    ['testimonial', { stars: 1 }, { claim: 'rated', stars: 1, score: -0.6 }],
+    ['testimonial', {}, { claim: 'ENDORSES' }],
+    ['testimonial', { stars: 0 }, { claim: 'ENDORSES' }],
+    ['testimonial-nonprofit', { stars: 5 }, { claim: 'ENDORSES' }],
+    ['endorsement', { stars: 5 }, { claim: 'ENDORSES' }],
+  ])('%s with %o', async (view, sent, claim) => expect(await saved(view, sent)).toEqual(claim));
 });
 
 describe('starting a Bluesky sign-in', () => {

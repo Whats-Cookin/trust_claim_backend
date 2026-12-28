@@ -7,7 +7,7 @@ import { prisma } from '../lib/prisma';
 import { getVerifiedClient } from '../lib/clientAuth';
 import { hashKey, makeKey, typedName } from '../lib/requests';
 import { webLink } from '../lib/webLink';
-import { viewNamed } from '../views';
+import { RequestView, viewNamed } from '../views';
 
 // Unambiguous alphabet: no 0/O/1/l/I, so a token survives being read aloud or
 // retyped from a screenshot.
@@ -69,7 +69,7 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
     if (userId === null && !client && !view) {
       return res.status(401).json({ error: 'Sign in, or send client credentials' });
     }
-    if (view) return await createViewRequest(view.route, userId, client?.issuerUri ?? null, req, res);
+    if (view) return await createViewRequest(view, userId, client?.issuerUri ?? null, req, res);
 
     const {
       subjectUri,
@@ -122,11 +122,11 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
 
 // A view's request: a name and one link. The reply carries the link to send and the key
 // that brings the person back to their answers; only their hashes are kept.
-async function createViewRequest(route: string, userId: number | null, clientUri: string | null, req: Request, res: Response): Promise<any> {
+async function createViewRequest(view: RequestView, userId: number | null, clientUri: string | null, req: Request, res: Response): Promise<any> {
   const name = typedName(req.body?.name);
   if (!name) return res.status(400).json({ field: 'name', error: 'Enter a name' });
   const link = await webLink(req.body?.link);
-  if (!link) return res.status(400).json({ field: 'link', error: 'Enter a link, like linkedin.com/in/you' });
+  if (!link) return res.status(400).json({ field: 'link', error: view.words.linkWrong });
 
   const key = makeKey();
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -136,7 +136,7 @@ async function createViewRequest(route: string, userId: number | null, clientUri
       await prisma.testimonialRequest.create({
         data: {
           tokenHash: hashToken(token),
-          view: route,
+          view: view.route,
           ownerKeyHash: hashKey(key),
           subjectUri: link,
           subjectName: name,
@@ -146,7 +146,7 @@ async function createViewRequest(route: string, userId: number | null, clientUri
           expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000)
         }
       });
-      return res.json({ token, key, name, link, url: `${SITE}/${route}/${token}` });
+      return res.json({ token, key, name, link, url: `${SITE}/${view.route}/${token}` });
     } catch (e: any) {
       if (e?.code !== 'P2002') throw e;
     }

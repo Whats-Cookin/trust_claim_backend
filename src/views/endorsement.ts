@@ -6,10 +6,12 @@ export const endorsement: RequestView = {
   route: 'endorsement',
   claim: 'ENDORSES',
   stars: false,
+  about: 'PERSON',
+  look: { paper: '#fafaf8', panel: '#dff2f9', mark: '#0090b8', tile: '#e3f2f7' },
   example: exampleId
     ? {
         claimId: exampleId,
-        quote: 'He is an expert in modern web development. He builds beautiful user interfaces with React and Next.js.',
+        quote: { from: 'He is an expert in modern web development.', to: 'with React and Next.js.' },
         crop: { x: 53, y: 0, zoom: 1.3, originX: 50, originY: 84 },
       }
     : undefined,
@@ -25,6 +27,7 @@ export const endorsement: RequestView = {
     name: 'Your name',
     link: 'A link to you',
     linkHint: 'LinkedIn, GitHub or your website',
+    linkWrong: 'Enter a link, like linkedin.com/in/you',
     asked: '{name} asked for your endorsement',
     write: 'What you saw them do',
     subject: 'An endorsement for {name}',

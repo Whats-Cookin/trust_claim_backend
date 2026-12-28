@@ -18,7 +18,7 @@ import { holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName } f
 import { userIssuerDid } from '../lib/userIdentity';
 import { getBaseUrl } from '../lib/validators';
 import { webLink } from '../lib/webLink';
-import { RequestView, viewNamed } from '../views';
+import { quoted, RATED, RequestView, viewNamed } from '../views';
 import { hashInviteToken, spaShell } from './testimonialRequests';
 
 const MAX_WORDS = 5000;
@@ -51,7 +51,7 @@ async function exampleOf(view: RequestView): Promise<Piece | null> {
   const { quote, crop } = view.example;
   return {
     ...piece,
-    words: quote && piece.words.includes(quote) ? quote : piece.words,
+    words: quoted(piece.words, quote),
     stars: view.stars ? piece.stars : null,
     video: piece.video && { ...piece.video, crop },
   };
@@ -176,8 +176,8 @@ export function renderPost(view: RequestView) {
     const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}` : `post:${page.piece.id}:${page.piece.version}`;
     const picture = await once(key, () =>
       page.page === 'ask' ? askPost(view, page.example)
-        : page.page === 'request' ? requestPost(named(view.words.asked, page.name))
-          : piecePost(page.piece));
+        : page.page === 'request' ? requestPost(named(view.words.asked, page.name), view.look)
+          : piecePost(page.piece, view.look));
     return res.type('jpg').set('Cache-Control', DAY).send(picture);
   };
 }
@@ -186,7 +186,7 @@ export function renderPost(view: RequestView) {
 export async function getPicture(req: Request, res: Response): Promise<any> {
   const piece = isPieceId(req.params.id) ? await loadPiece(Number(req.params.id)) : null;
   if (!piece) return res.status(404).json({ error: 'Not found' });
-  const picture = await once(`picture:${piece.id}:${piece.version}`, () => piecePicture(piece));
+  const picture = await once(`picture:${piece.id}:${piece.version}`, () => piecePicture(piece, viewNamed(piece.view)?.look));
   return res.type('png').set('Cache-Control', DAY).send(picture);
 }
 
@@ -251,7 +251,7 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   req.answering = { requestId: request.id, signerKeyHash, hold };
   req.body = {
     subject: request.subjectUri,
-    claim: view.claim,
+    claim: given ? RATED : view.claim,
     statement: statement || undefined,
     howKnown: 'FIRST_HAND',
     author,

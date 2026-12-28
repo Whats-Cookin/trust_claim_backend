@@ -5,7 +5,7 @@
 // Only hashes are stored.
 
 import crypto from 'crypto';
-import type { TestimonialRequest } from '@prisma/client';
+import type { Claim, TestimonialRequest } from '@prisma/client';
 import { trustScore } from './trustScore';
 import { getBaseUrl } from './validators';
 
@@ -37,6 +37,8 @@ export interface Answering {
   hold: string | null;
   /** The answer this claim adds to. Not set on the answer itself. */
   addsTo?: number;
+  /** The signer's own answer as it was. This one is signed in its place and keeps its address. */
+  corrects?: Pick<Claim, 'id' | 'issuerId' | 'proof'>;
   /** The claim links the answer's signer to the account they just signed in with. */
   sawSignIn?: boolean;
   /** This server says it itself: it sent the signer a code by email and saw it come back. */

@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
 import type { OverlayOptions } from 'sharp';
-import type { Crop, RequestView } from '../views';
+import type { Crop, Look, RequestView } from '../views';
 import { prisma } from './prisma';
 import { isDrawnName, isVideo, videoStill } from './media';
 import { Piece } from './piece';
@@ -20,8 +20,8 @@ const FONT = {
 };
 const INK = '#1a1a1a';
 const GRAY = '#666666';
-const SKY = '#dff2f9';
-const PAPER = '#fafaf8';
+/** For a claim that came another way than through a view. */
+const PLAIN: Pick<Look, 'panel'> = { panel: '#dff2f9' };
 const LOGO = fs.readFileSync(path.join(ASSETS, 'logo.svg'));
 
 const markup = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -39,6 +39,9 @@ async function text(marked: string, font: keyof typeof FONT, size: number, width
 const ink = (s: string, color: string, bold = false) => `<span foreground="${color}"${bold ? ' weight="bold"' : ''}>${markup(s)}</span>`;
 const svg = (width: number, height: number, body: string) =>
   Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${body}</svg>`);
+
+/** As on the page: the stars given, the rest of the five, and the number. */
+const starsOf = (n: number) => `${ink('★'.repeat(n), '#ffc107')}${ink('★'.repeat(5 - n), '#dcdcd8')} <span foreground="${GRAY}" weight="bold" size="79%">${n}.0</span>`;
 
 /** The signer's drawn name at a set height. */
 async function drawnName(url: string, maxWidth: number, height: number): Promise<Block | null> {
@@ -68,7 +71,7 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
   const footColumn = inner - qrSize - Math.round(18 * s);
 
   const quoteSize = words.length > 420 ? 16 : 20;
-  const stars = piece.stars ? await text(ink('★'.repeat(piece.stars), '#ffc107'), 'ui', 19 * s, column) : null;
+  const stars = piece.stars ? await text(starsOf(piece.stars), 'ui', 19 * s, column) : null;
   const quote = words ? await text(ink(`“${words}”`, INK), 'prose', quoteSize * s, column, Math.round(6 * s)) : null;
   const hand = piece.drawnName ? await drawnName(piece.drawnName, footColumn, 58 * s) : null;
   const room = beside && words ? inner : footColumn;
@@ -149,7 +152,7 @@ const playMark = (x: number, y: number, r: number) =>
   `<circle cx="${x}" cy="${y}" r="${r}" fill="#000" fill-opacity=".62"/><circle cx="${x}" cy="${y}" r="${r * 0.86}" fill="none" stroke="#fff" stroke-width="${r * 0.08}"/><path d="M${x - r * 0.26} ${y - r * 0.4}v${r * 0.8}l${r * 0.68} ${-r * 0.4}z" fill="#fff"/>`;
 
 /** The finished piece as a picture to keep. */
-export async function piecePicture(piece: Piece): Promise<Buffer> {
+export async function piecePicture(piece: Piece, look = PLAIN): Promise<Buffer> {
   const W = 1080;
   const still = await stillOf(piece);
   const margin = still ? 48 : 60;
@@ -164,7 +167,7 @@ export async function piecePicture(piece: Piece): Promise<Buffer> {
   const top = still ? photoHeight - 90 : margin;
   const H = top + face.height + margin;
   layers.push(shadow(margin, top, face.width, face.height, W, H), { input: face.data, left: margin, top });
-  return sharp({ create: { width: W, height: H, channels: 3, background: SKY } }).composite(layers).png({ compressionLevel: 9 }).toBuffer();
+  return sharp({ create: { width: W, height: H, channels: 3, background: look.panel } }).composite(layers).png({ compressionLevel: 9 }).toBuffer();
 }
 
 const POST = { width: 1200, height: 630 };
@@ -172,7 +175,7 @@ const asPost = (layers: OverlayOptions[], background: string) =>
   sharp({ create: { ...POST, channels: 3, background } }).composite(layers).jpeg({ quality: 86 }).toBuffer();
 
 /** What a post shows for a finished piece. */
-export async function piecePost(piece: Piece): Promise<Buffer> {
+export async function piecePost(piece: Piece, look: Look): Promise<Buffer> {
   const { width: W, height: H } = POST;
   const still = await stillOf(piece);
   const cardWidth = still ? 610 : 960;
@@ -185,7 +188,7 @@ export async function piecePost(piece: Piece): Promise<Buffer> {
     if (piece.video) layers.push({ input: svg(W, H, playMark(86, 86, 46)), left: 0, top: 0 });
   }
   layers.push(shadow(left, top, face.width, face.height, W, H), { input: face.data, left, top });
-  return asPost(layers, SKY);
+  return asPost(layers, look.panel);
 }
 
 async function brand(left: number, top: number): Promise<OverlayOptions[]> {
@@ -218,7 +221,7 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
     const [left, width] = [640, W - 640];
     const face = await card({ ...example, link: null, signIns: [], emails: [], drawnName: null }, width - 56, 1.05, 170);
     const top = H - face.height - 30;
-    layers.push({ input: svg(width, H, `<rect width="${width}" height="${H}" fill="${SKY}"/>`), left, top: 0 });
+    layers.push({ input: svg(width, H, `<rect width="${width}" height="${H}" fill="${view.look.panel}"/>`), left, top: 0 });
     layers.push({ input: await fill(still, width, top + 56, example.video?.crop), left, top: 0 });
     layers.push(shadow(left + 28, top, face.width, face.height, W, H), { input: face.data, left: left + 28, top });
   }
@@ -228,11 +231,11 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
     layers.push({ input: block.data, left: 56, top: y });
     y += block.height + after;
   }
-  return asPost(layers, PAPER);
+  return asPost(layers, view.look.paper);
 }
 
 /** What a message shows for a request link: who is asking. */
-export async function requestPost(headline: string): Promise<Buffer> {
+export async function requestPost(headline: string, look: Look): Promise<Buffer> {
   const { width: W, height: H } = POST;
   const words = await text(ink(cut(headline, 110), INK, true), 'ui', 68, 1000, 14);
   const line = await text(ink('Takes a minute. No account needed.', '#555555'), 'ui', 32, 1000);
@@ -243,5 +246,5 @@ export async function requestPost(headline: string): Promise<Buffer> {
     ...(await brand(80, 64)),
     { input: words.data, left: 80, top },
     { input: line.data, left: 80, top: top + words.height + 40 },
-  ], PAPER);
+  ], look.paper);
 }
