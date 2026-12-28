@@ -66,6 +66,13 @@ it('becomes the letter of its author when they sign it, at the same address', as
   expect(witness()).toMatchObject({ typedName: 'Grace Hopper' });
   expect(witness()).not.toHaveProperty('unsignedBy');
 });
+it('stays public when its author signs it: it has been out already', async () => {
+  db.claim.create.mockClear();
+  const res = reply();
+  await createClaim({ headers: {}, body, answering: { ...held, exposure: 'PRIVATE', takesOver: true, corrects: { id: 77, issuerId: null, proof: null } } } as any, res);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(db.claim.create).not.toHaveBeenCalled();
+});
 it('lets this server speak for itself on its own route alone', async () => {
   await post({ asServer: true }, { statement: 'Editor of a specification', sourceURI: 'https://example.org/spec', howKnown: 'WEB_DOCUMENT' });
   expect(db.claim.create.mock.calls[0][0].data.issuerId).toBe(serverDid());

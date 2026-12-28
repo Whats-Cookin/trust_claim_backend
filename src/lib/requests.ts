@@ -38,7 +38,7 @@ export interface Answering {
   /** The answer this claim adds to. Not set on the answer itself. */
   addsTo?: number;
   /** The signer's own answer as it was. This one is signed in its place and keeps its address. */
-  corrects?: Pick<Claim, 'id' | 'issuerId' | 'proof'>;
+  corrects?: Pick<Claim, 'id' | 'issuerId' | 'proof'> & { exposure?: Exposure };
   /** How much of it everyone sees: as asked, or as the claim it corrects or adds to. */
   exposure?: Exposure;
   /** The id taken for this answer, when something made before it needs its address. */

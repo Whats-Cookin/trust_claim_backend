@@ -915,12 +915,12 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // New media supersedes its OWN kind only; every other kind carries
       // forward. Media is NEVER deleted either way.
       if (!hasNewImages || !hasNewVideo) carryMediaFromClaimId = replaceTarget.id;
-      // A public claim is on other networks by now, so what takes its place is public too. A private one stays private.
-      if (isPrivate(replaceTarget)) {
-        exposure = replaceTarget.exposure!;
-      } else if (exposure !== 'PUBLIC') {
-        return res.status(409).json({ success: false, error: 'A public claim can’t be made private: it has already gone out.', code: 'ALREADY_PUBLIC' });
-      }
+    }
+    // A public claim is on other networks by now, so what takes its place is public too. A private one stays private.
+    if (isPrivate(replaceTarget)) {
+      exposure = replaceTarget!.exposure!;
+    } else if (replaceTarget && exposure !== 'PUBLIC') {
+      return res.status(409).json({ success: false, error: 'A public claim can’t be made private: it has already gone out.', code: 'ALREADY_PUBLIC' });
     }
 
     const hidden = exposure !== 'PUBLIC';

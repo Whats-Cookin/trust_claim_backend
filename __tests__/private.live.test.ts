@@ -8,7 +8,7 @@
 const RUN = process.env.LT_PRIVATE_TEST === '1';
 if (RUN) {
   require('dotenv/config');
-  Object.assign(process.env, { PORT: '0', ATPROTO_INDEX_ENABLED: 'false', LT_TRUST_NEW_FROM: '' });
+  Object.assign(process.env, { PORT: '0', ATPROTO_INDEX_ENABLED: 'false', LT_TRUST_NEW_FROM: '', INTERNAL_API_KEY: 'a-key-for-this-test-alone' });
   delete process.env.ATPROTO_HANDLE; // nothing goes out on a network from a test
 }
 
@@ -80,11 +80,13 @@ live('nothing private comes out', () => {
   const key = `test-${letters(24)}`;
   const holder = { 'x-lt-request-key': key };
   let token: string;
+  let letterToken: string;
+  const lan = { 'x-lt-internal-key': 'a-key-for-this-test-alone', 'x-real-ip': '10.0.0.7' };
 
   /** Private claims: one by a signed-in person, one by whoever holds a key, a letter, and what they added. */
   const ids: Record<string, number> = {};
   const files: number[] = [];
-  /** Public ones: the neighbour's, and three that name the private node, one with each end. */
+  /** Public ones: the neighbour's, and those that name the private node, with each end, as the author of a letter, and said by this server. */
   const open: Record<string, number> = {};
   const nodes: Record<string, number> = {};
 
@@ -145,8 +147,8 @@ live('nothing private comes out', () => {
     };
     const publicClaim = async (over: object) =>
       (await one(
-        `INSERT INTO "Claim" (subject, claim, object, statement, "sourceURI", "issuerId", "effectiveDate", stars, author, proof, "howKnown") VALUES ($1, 'rated', $2, $3, $4, $5, now(), 5, $6, $7, 'FIRST_HAND') RETURNING id`,
-        Object.values({ subject: neighbour, object: null, statement: 'A public thing', sourceURI: null, issuerId: null, author: null, proof: null, ...over })
+        `INSERT INTO "Claim" (subject, claim, object, statement, "sourceURI", "issuerId", "effectiveDate", stars, author, proof, "howKnown") VALUES ($1, $8, $2, $3, $4, $5, now(), 5, $6, $7, 'FIRST_HAND') RETURNING id`,
+        Object.values({ subject: neighbour, object: null, statement: 'A public thing', sourceURI: null, issuerId: null, author: null, proof: null, claim: 'rated', ...over })
       )).id as number;
     nodes.neighbour = (await one(`INSERT INTO "Node" ("nodeUri", name, "entType", descrip) VALUES ($1, 'Neighbour', 'PERSON', '') RETURNING id`, [neighbour])).id;
     nodes.hidden = (await one(`INSERT INTO "Node" ("nodeUri", name, "entType", descrip, image, thumbnail, exposure) VALUES ($1, $2, 'PERSON', $3, $4, $5, 'PRIVATE') RETURNING id`, Object.values(node))).id;
@@ -161,6 +163,18 @@ live('nothing private comes out', () => {
     await inGraph(open.object, [['subject', nodes.neighbour], ['object', nodes.hidden]]);
     await inGraph(open.source, [['subject', nodes.neighbour], ['source', nodes.hidden]]);
 
+    // A letter somebody put here for its author, who is the private node, and what is said about them.
+    const asked = async (view: string) => (await post('/api/testimonial-requests', { view, name: 'Neighbour', link: neighbour }, {})).json;
+    letterToken = (await asked('letter')).token;
+    const { id: request } = await one('SELECT id FROM testimonial_requests WHERE subject_uri = $1', [neighbour]);
+    const answers = (claimId: number, addsTo: number | null) => db.query('INSERT INTO request_answers (claim_id, request_id, adds_to, signer_key_hash) VALUES ($1, $2, $3, $4)', [claimId, request, addsTo, letters(20)]);
+    open.letter = await publicClaim({ claim: 'ENDORSES', statement: 'A letter', sourceURI: node.nodeUri, author: node.name, proof: JSON.stringify({ witness: { unsignedBy: node.name } }) });
+    await answers(open.letter, null);
+    await db.query(`INSERT INTO "Image" ("claimId", url, metadata, "effectiveDate", owner, signature) VALUES ($1, 'https://example.org/letter.pdf', $2, now(), '', '')`, [open.letter, { type: 'letter', contentType: 'application/pdf', filename: 'Letter.pdf', signature: 'before', ink: null, sheet: { heading: 'Re: Neighbour', logo: null } }]);
+    open.vouch = await publicClaim({ subject: `${process.env.BASE_URL}/claims/${open.letter}`, claim: 'VALIDATES', statement: 'I was there', author: 'A friend' });
+    await answers(open.vouch, open.letter);
+    open.fact = (await post('/internal/claims', { subject: node.nodeUri, claim: 'HAS', statement: 'Chair of a group', sourceURI: 'https://example.org/page' }, lan)).json.claim.id;
+
     const saved = async (name: string, reply: Reply) => {
       if (!reply.json?.claim?.id) throw new Error(`${name} was not saved: ${reply.status} ${reply.text.slice(0, 300)}`);
       ids[name] = reply.json.claim.id;
@@ -174,7 +188,6 @@ live('nothing private comes out', () => {
     await saved('between', await post('/api/claims', { ...said, subject: neighbour, object: node.nodeUri, exposure: 'PRIVATE' }, signer));
 
     // Without an account, on a request link: words, then a drawn name, a link and a video.
-    const asked = async (view: string) => (await post('/api/testimonial-requests', { view, name: 'Neighbour', link: neighbour }, {})).json;
     token = (await asked('endorsement')).token;
     await saved('answer', await post(`/api/testimonial-requests/${token}/answers`, { words: said.statement, name: said.author, exposure: 'PRIVATE' }, holder));
     const added = async (body: object) => expect((await post(`/api/claims/${ids.answer}/additions`, body, holder)).status).toBe(200);
@@ -357,6 +370,12 @@ live('nothing private comes out', () => {
     expect((await ask(`/api/claims/${open.source}`)).json.claim).toMatchObject({ sourceURI: grey.nodeUri, issuerId: grey.nodeUri, author: null });
   });
 
+  it('leaves a letter by a private author truthful: still not signed here, and by whom is private', async () => {
+    const { json } = await ask(`/api/request-views/letter/${open.letter}`);
+    expect(json.piece).toMatchObject({ unsigned: true, name: 'Private', link: null, facts: [] });
+    expect(json.piece.vouches.map((v: any) => v.name)).toEqual(['A friend']);
+  });
+
   // ── Its signer ─────────────────────────────────────────────────────────────
 
   it('is read in full by its signer, with its files', async () => {
@@ -395,7 +414,17 @@ live('nothing private comes out', () => {
     expect([replaced.status, replaced.json.code]).toEqual([409, 'ALREADY_PUBLIC']);
     expect((await post('/api/claims', { ...said, exposure: 'HIDDEN' }, signer)).status).toBe(400);
     expect((await post('/api/claims', { ...said, exposure: 'PRIVATE' }, {})).status).toBeGreaterThanOrEqual(400);
-    expect((await post('/api/claim', { ...said, exposure: 'PRIVATE' }, signer)).status).toBe(400);
+    for (const [at, headers] of [
+      ['/api/claim', signer],
+      ['/api/credentials', signer],
+      [`/api/reports/claim/${open.neighbour}/validate`, signer],
+      [`/api/claims/${open.letter}/vouch`, holder],
+      [`/api/testimonial-requests/${letterToken}/unsigned`, holder],
+      ['/internal/claims', lan],
+    ] as [string, Record<string, string>][]) {
+      const refused = await post(at, { ...said, exposure: 'PRIVATE' }, headers);
+      expect([at, refused.status, refused.json.error]).toEqual([at, 400, 'This makes public claims only. Send a private one to /api/claims.']);
+    }
   });
 
   // ── Around the page ────────────────────────────────────────────────────────
@@ -428,8 +457,9 @@ live('nothing private comes out', () => {
     const row = await one('SELECT * FROM "Claim" WHERE id = $1', [ids.alone]);
     expect([await isAllPublic(row), await isAllPublic(await one('SELECT * FROM "Claim" WHERE id = $1', [open.about])), await isAllPublic(await one('SELECT * FROM "Claim" WHERE id = $1', [open.neighbour]))]).toEqual([false, false, true]);
     expect(logged.filter((line) => line.includes('outside the rules'))).toEqual([]);
+    // A public claim about the private node is logged with its address.
     // The routes above were asked by its words, and errors repeat what was asked, so: only what was logged of saving it.
-    expect(logged.filter((line) => /Prepared claim data|Response:|Request body structure|Processing (image|video)/.test(line) && line.includes(W))).toEqual([]);
+    expect(logged.filter((line) => /Prepared claim data|Response:|Request body structure|Processing (image|video)/.test(line) && line.split(node.nodeUri).join('').includes(W))).toEqual([]);
   });
 
   it('adds nothing to a trust score', async () => {
@@ -450,7 +480,7 @@ live('nothing private comes out', () => {
   });
 });
 
-it('one client reads the database, and one module opens what is private', () => {
+it('one client reads the database, one module opens what is private, and no SQL goes around them', () => {
   const sources: [string, string][] = [];
   const read = (dir: string): void => fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
     const at = path.join(dir, entry.name);
@@ -460,5 +490,6 @@ it('one client reads the database, and one module opens what is private', () => 
   read(path.join(__dirname, '../src'));
   const having = (what: RegExp) => sources.filter(([, source]) => what.test(source)).map(([at]) => at);
   expect(having(/new PrismaClient\b/)).toEqual(['lib/prisma.ts']);
+  expect(having(/\b(FROM|JOIN)\s+"?(Claim|Node|Edge|Image|Credential|uri_entities)\b/)).toEqual(['lib/prisma.ts']);
   expect(having(/import \{[^}]*\b(opened|privateClaimsAbout|privateClaimsBy)\b[^}]*\} from '[^']*\/prisma'/)).toEqual(['lib/exposure.ts']);
 });

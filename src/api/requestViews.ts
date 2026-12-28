@@ -10,7 +10,7 @@ import type { Exposure, Image, TestimonialRequest } from '@prisma/client';
 import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { askedExposure, databaseFor, greyClaim, isPrivate } from '../lib/exposure';
-import { isClosed } from '../lib/shown';
+import { GREY_NAME, isClosed } from '../lib/shown';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
 import { documentOf, MAX_LETTER, RequestDocument, shown, ShownDocument } from '../lib/letter/documents';
@@ -50,7 +50,7 @@ const documentOn = async (view: RequestView, request: TestimonialRequest | null)
 async function unsignedOn(request: TestimonialRequest): Promise<{ by: string; claimId: number; file?: string } | null> {
   if (!request.ownerKeyHash) return null;
   const answer = await prisma.requestAnswer.findFirst({ where: { requestId: request.id, addsTo: null, signerKeyHash: request.ownerKeyHash } });
-  const claim = answer && (await prisma.claim.findUnique({ where: { id: answer.claimId } }));
+  const claim = answer && (await inside.claim.findUnique({ where: { id: answer.claimId } }));
   const by = claim && unsignedBy(claim);
   if (!by) return null;
   const media = await prisma.image.findMany({ where: { claimId: claim.id } });
@@ -59,7 +59,9 @@ async function unsignedOn(request: TestimonialRequest): Promise<{ by: string; cl
 /** For the page: only while the PDF there is the one that was put up. */
 async function unsignedNow(request: TestimonialRequest, document: RequestDocument | null) {
   const there = document?.kind === 'pdf' ? await unsignedOn(request) : null;
-  return there && there.file === document!.digest ? { by: there.by } : null;
+  if (!there || there.file !== document!.digest) return null;
+  const claim = await prisma.claim.findUnique({ where: { id: there.claimId }, select: { author: true } });
+  return { by: claim?.author ?? GREY_NAME };
 }
 const askerOf = (request: TestimonialRequest) => request.subjectName || shortLink(request.subjectUri);
 
@@ -182,7 +184,7 @@ export function renderPage(view: RequestView) {
 /** Pictures are drawn once for each version and kept while the server runs. */
 const drawn = new Map<string, Promise<Buffer>>();
 const MAX_DRAWN = 200;
-function once(key: string, draw: () => Promise<Buffer>): Promise<Buffer> {
+export function once(key: string, draw: () => Promise<Buffer>): Promise<Buffer> {
   const known = drawn.get(key);
   if (known) return known;
   const work = draw();
@@ -384,7 +386,7 @@ export async function prepareUnsigned(req: AuthRequest, res: Response, next: Nex
 // letter names signed it. A claim about the claim, theirs to take down.
 export async function prepareVouch(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
   const id = isPieceId(req.params.id) ? Number(req.params.id) : 0;
-  const [claim, answer] = await Promise.all([prisma.claim.findUnique({ where: { id } }), prisma.requestAnswer.findUnique({ where: { claimId: id } })]);
+  const [claim, answer] = await Promise.all([inside.claim.findUnique({ where: { id } }), prisma.requestAnswer.findUnique({ where: { claimId: id } })]);
   if (!claim || !answer || answer.addsTo || !unsignedBy(claim)) return res.status(404).json({ error: 'Not found' });
   const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
   if (!signerKeyHash) return res.status(400).json({ error: 'A key is required' });

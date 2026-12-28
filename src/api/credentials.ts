@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { prisma } from '../lib/prisma';
+import { inside, prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 // import { PipelineTrigger } from '../services/pipelineTrigger'; // Unused - for future claim extraction
 import crypto from 'crypto';
@@ -112,10 +112,10 @@ export async function submitCredential(req: AuthRequest, res: Response): Promise
       console.log(`ReplaceBySubject flag set - checking for existing credentials for subject ${subjectId}`);
 
       // Find credentials with matching credentialSubject.id
-      const existingBySubject = await prisma.$queryRaw<{ id: string }[]>`
-        SELECT id FROM "Credential"
-        WHERE "credentialSubject"->>'id' = ${subjectId}
-      `;
+      const existingBySubject = await inside.credential.findMany({
+        where: { credentialSubject: { path: ['id'], equals: subjectId } },
+        select: { id: true }
+      });
 
       for (const cred of existingBySubject) {
         if (!(await submittedByCaller(cred.id))) {

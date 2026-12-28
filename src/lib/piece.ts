@@ -2,7 +2,7 @@
 // Everything here is read from the saved claims. Nothing says more than they do.
 
 import type { Claim } from '@prisma/client';
-import { prisma } from './prisma';
+import { inside, prisma } from './prisma';
 import type { Crop } from '../views';
 import { isSharedMail } from './emailCodes';
 import { isDrawnName, isLetter, isPhotoOrVideo, isVideo, knownStill, videoStill } from './media';
@@ -70,6 +70,11 @@ const witnessOf = (claim: Claim): { via?: string; actor?: string; unsignedBy?: s
 };
 /** The author a letter names who has not signed it here, or null. */
 export const unsignedBy = (claim: Claim): string | null => witnessOf(claim)?.unsignedBy ?? null;
+/** The same without the name, which the claim does not say when its author's node is private. */
+const isUnsigned = async (id: number): Promise<boolean> => {
+  const claim = await inside.claim.findUnique({ where: { id } });
+  return !!claim && !!unsignedBy(claim);
+};
 /** Claim type of somebody saying that a letter's author signed it. */
 export const VOUCH = 'VALIDATES';
 
@@ -145,7 +150,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
     view,
     words: claim.statement ?? '',
     stars: claim.stars || null,
-    name: claim.author?.trim() || nodeName('source') || (source ? shortLink(source) : ''),
+    name: claim.author?.trim() || nodeName('source') || (greyed(claim.sourceURI) ? GREY_NAME : source ? shortLink(source) : ''),
     link: givenLink ?? source,
     linkFrom: givenLink ? 'signer' : source ? 'letter' : null,
     signIns: [...new Map([claim, ...added].flatMap((c) => witnessedSignIn(c) ?? []).map((s) => [s.with, s])).values()],
@@ -164,7 +169,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
       : null,
     photo: photo ? `/api/images/${photo.id}` : null,
     letter: letter ? await letterOf(id, letter) : null,
-    unsigned: !!unsignedBy(claim),
+    unsigned: await isUnsigned(id),
     vouches: vouches.map((c) => ({ id: c.id, name: c.author ?? '', words: c.statement ?? '', when: day(c.effectiveDate ?? c.createdAt), record: claimUri(c.id), signedInWith: witnessedSignIn(c) })),
     facts: letter ? await factsAbout(givenLink ?? source) : [],
     picture: `/api/claims/${id}/picture.png?v=${version}`,
