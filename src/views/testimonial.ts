@@ -19,10 +19,10 @@ export const testimonial: RequestView = {
   words: {
     title: 'Get a',
     titleWord: 'testimonial',
-    line: 'Digitally signed, for your website or anywhere else.',
+    line: 'Digitally signed, for your website.',
     steps: [
-      { icon: 'user', text: 'Enter your name and link' },
-      { icon: 'send', text: 'Send the link you get to a customer' },
+      { icon: 'user', text: 'Enter your name and website' },
+      { icon: 'send', text: 'Send your link to a customer' },
       { icon: 'comment', text: 'Their testimonial comes back to you' },
     ],
     name: 'Business name',
@@ -33,7 +33,7 @@ export const testimonial: RequestView = {
     effort: 'Takes a minute. No account needed.',
     write: 'What they did for you',
     subject: 'A testimonial for {name}',
-    message: 'Would you write us a short testimonial? It takes a minute, and you don’t need an account.',
+    message: 'Would you write us a short testimonial? You don’t need an account.',
     tell: 'Here is your testimonial.',
     one: 'testimonial',
     many: 'testimonials',
@@ -41,6 +41,6 @@ export const testimonial: RequestView = {
   },
   post: {
     title: 'Get a testimonial',
-    description: 'Send a link to a customer. They write or record it, with stars if they like, and it comes back to you, digitally signed.',
+    description: 'Send your link to a customer. They write or record it, and can add stars.',
   },
 };
