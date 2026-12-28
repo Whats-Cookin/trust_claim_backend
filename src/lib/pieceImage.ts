@@ -251,7 +251,8 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
   const still = example && !example.letter && (await stillOf(example));
   const page = example?.letter && (await letterPage(example));
   const column = still || page ? 560 : 1040;
-  const first = await text(ink(view.words.title, INK, true), 'ui', 70, column);
+  // A long word gets a smaller type, never a hyphen.
+  const first = await text(ink(view.words.title, INK, true), 'ui', Math.min(70, Math.floor(column / (Math.max(...view.words.title.split(' ').map((w) => w.length)) * 0.62))), column);
   const second = await gradientText(view.words.titleWord, 78, column);
   const line = await text(ink(view.words.line, '#555555'), 'ui', 29, column - 20, 10);
   const layers: OverlayOptions[] = [];

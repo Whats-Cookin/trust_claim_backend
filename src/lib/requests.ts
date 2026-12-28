@@ -43,6 +43,12 @@ export interface Answering {
   claimId?: number;
   /** Files saved with the claim, whose hashes are signed with it. */
   evidence?: Omit<Prisma.ImageCreateManyInput, 'claimId'>[];
+  /** Its author has not signed it: the name on a letter that somebody else put here. */
+  unsignedBy?: string;
+  /** Said about the answer by somebody else than its signer. */
+  vouches?: boolean;
+  /** The author signs what somebody else put here for them, and it becomes theirs. */
+  takesOver?: boolean;
   /** The claim links the answer's signer to the account they just signed in with. */
   sawSignIn?: boolean;
   /** This server says it itself: it sent the signer a code by email and saw it come back. */

@@ -15,6 +15,7 @@ export type WitnessVia =
   | 'password' | 'ethereum-signature' | 'client-key'
   | 'magic-link' // held a single-use link emailed to the actor
   | 'email-code' // typed back a single-use code emailed to an address of theirs
+  | 'server-key' // this server says it itself
   | 'none';
 
 export interface Witness {
@@ -24,6 +25,7 @@ export interface Witness {
   onBehalfOf?: string; // a client key acting for someone it names
   signerOf?: string;   // a claim whose signer's key the actor held when making this one
   evidence?: string[]; // digestMultibase of each file the claim was made with
+  unsignedBy?: string; // the author a document names, who did not make this claim
   typedName?: string;  // the name the actor typed; nobody checked it
   corrects?: string;   // when the version of this claim that this one takes the place of was signed
   at: string;

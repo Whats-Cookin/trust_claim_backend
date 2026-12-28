@@ -23,8 +23,9 @@ export interface Piece {
   stars: number | null;
   /** As the signer typed it. */
   name: string;
-  /** A link the signer gave. */
+  /** A link the signer gave, or one that came with a letter its author has yet to sign. */
   link: string | null;
+  linkFrom: 'signer' | 'letter' | null;
   /** Only sign-ins the server saw the signer make. */
   signIns: { with: string; link: string | null }[];
   /** Where a code emailed to the signer came back from: the part after the @, never the address.
@@ -34,10 +35,18 @@ export interface Piece {
   drawnName: string | null;
   on: { name: string; link: string };
   when: string;
+  /** When this server signed it. The date on a letter that came as a PDF can be older. */
+  signed: string;
   video: { url: string; still: string; seconds: number | null; ratio: number | null; crop?: Crop } | null;
   photo: string | null;
   /** When it is a letter: the letter, and its PDF. */
   letter: Letter | null;
+  /** Its author signed it elsewhere and not here. */
+  unsigned: boolean;
+  /** Who says that the author signed it, and how they know. */
+  vouches: { id: number; name: string; words: string; when: string; record: string; signedInWith: { with: string; link: string | null } | null }[];
+  /** What public pages say about whoever wrote it, each with the page it was read on. */
+  facts: { words: string; page: string; record: string }[];
   picture: string;
   /** Changes when something is added or corrected, so no copy of a picture goes stale. */
   version: number;
@@ -51,15 +60,22 @@ export const SIGN_INS: Record<string, string> = {
   'linkedin-oauth': 'LinkedIn',
 };
 
-/** The sign-in this server witnessed when the claim was made, from its signed proof. */
-function witnessedSignIn(claim: Claim): Piece['signIns'][number] | null {
-  if (!claim.proof || !claim.issuerId) return null;
-  let witness: { via?: string; actor?: string } | undefined;
+const witnessOf = (claim: Claim): { via?: string; actor?: string; unsignedBy?: string } | null => {
   try {
-    witness = JSON.parse(claim.proof).witness;
+    return JSON.parse(claim.proof ?? '').witness ?? null;
   } catch {
     return null;
   }
+};
+/** The author a letter names who has not signed it here, or null. */
+export const unsignedBy = (claim: Claim): string | null => witnessOf(claim)?.unsignedBy ?? null;
+/** Claim type of somebody saying that a letter's author signed it. */
+export const VOUCH = 'VALIDATES';
+
+/** The sign-in this server witnessed when the claim was made, from its signed proof. */
+function witnessedSignIn(claim: Claim): Piece['signIns'][number] | null {
+  if (!claim.issuerId) return null;
+  const witness = witnessOf(claim);
   const provider = witness?.via ? SIGN_INS[witness.via] : undefined;
   if (!provider || witness?.actor !== claim.issuerId) return null;
   return { with: provider, link: claim.issuerId.startsWith('did:plc:') ? `https://bsky.app/profile/${claim.issuerId}` : null };
@@ -87,16 +103,27 @@ export async function additionsTo(answerId: number): Promise<Claim[]> {
   return rows.length ? prisma.claim.findMany({ where: { id: { in: rows.map((r) => r.claimId) } }, orderBy: { id: 'asc' } }) : [];
 }
 
+const MAX_FACTS = 6;
+/** What this server read about a person on public pages (POST /internal/claims). */
+async function factsAbout(link: string | null): Promise<Piece['facts']> {
+  if (!link) return [];
+  const rows = await prisma.claim.findMany({ where: { subject: link, issuerId: serverDid(), howKnown: 'WEB_DOCUMENT' }, orderBy: { id: 'asc' }, take: MAX_FACTS });
+  return rows.flatMap((c) => (c.statement && isWeb(c.sourceURI) ? { words: c.statement, page: c.sourceURI, record: claimUri(c.id) } : []));
+}
+
 export async function loadPiece(id: number): Promise<Piece | null> {
   const [claim, answer] = await Promise.all([
     prisma.claim.findUnique({ where: { id }, include: { edges: { include: { endNode: true } } } }),
     prisma.requestAnswer.findUnique({ where: { claimId: id }, include: { request: true } }),
   ]);
   if (!claim || answer?.addsTo) return null;
-  const [added, media] = await Promise.all([
+  const [allAdded, media] = await Promise.all([
     answer ? additionsTo(id) : [],
     prisma.image.findMany({ where: { claimId: id }, orderBy: { id: 'desc' } }),
   ]);
+  // What its own signer added, and what others said about it.
+  const added = allAdded.filter((c) => c.claim !== VOUCH);
+  const vouches = allAdded.filter((c) => c.claim === VOUCH);
   const nodeName = (label: string) => claim.edges.find((e) => e.label === label)?.endNode?.name?.trim() || null;
 
   const givenLink = added.filter((c) => c.claim === 'SAME_AS' && c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object)).pop()?.object ?? null;
@@ -107,7 +134,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
   const still = video ? knownStill(video) ?? (await within(STILL_WAIT_MS, videoStill(video))) : null;
   const view = answer?.request.view ?? null;
   const signedAt = Math.floor(claim.createdAt.getTime() / 1000);
-  const version = signedAt + Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...added.map((c) => c.id));
+  const version = signedAt + Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...allAdded.map((c) => c.id));
 
   return {
     id,
@@ -118,11 +145,13 @@ export async function loadPiece(id: number): Promise<Piece | null> {
     stars: claim.stars || null,
     name: claim.author?.trim() || nodeName('source') || (source ? shortLink(source) : ''),
     link: givenLink ?? source,
+    linkFrom: givenLink ? 'signer' : source ? 'letter' : null,
     signIns: [...new Map([claim, ...added].flatMap((c) => witnessedSignIn(c) ?? []).map((s) => [s.with, s])).values()],
     emails: [...new Map(added.flatMap((c) => emailShown(c) ?? []).map((e) => [e.domain, e])).values()],
     drawnName: media.find(isDrawnName)?.url ?? null,
     on: { name: answer?.request.subjectName || nodeName('subject') || shortLink(claim.subject), link: claim.subject },
     when: day(claim.effectiveDate ?? claim.createdAt),
+    signed: day(claim.createdAt),
     video: video
       ? {
           url: video.url,
@@ -133,6 +162,9 @@ export async function loadPiece(id: number): Promise<Piece | null> {
       : null,
     photo: photo ? `/api/images/${photo.id}` : null,
     letter: letter ? await letterOf(id, letter) : null,
+    unsigned: !!unsignedBy(claim),
+    vouches: vouches.map((c) => ({ id: c.id, name: c.author ?? '', words: c.statement ?? '', when: day(c.effectiveDate ?? c.createdAt), record: claimUri(c.id), signedInWith: witnessedSignIn(c) })),
+    facts: letter ? await factsAbout(givenLink ?? source) : [],
     picture: `/api/claims/${id}/picture.png?v=${version}`,
     version,
   };

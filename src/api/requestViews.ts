@@ -13,7 +13,7 @@ import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCod
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
 import { documentOf, MAX_LETTER, RequestDocument, shown, ShownDocument } from '../lib/letter/documents';
 import { letterOn, letterProblem, makeLetter } from '../lib/letter/letter';
-import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS } from '../lib/piece';
+import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS, unsignedBy, VOUCH } from '../lib/piece';
 import { askPost, piecePicture, piecePost, requestPost } from '../lib/pieceImage';
 import { qrSvg } from '../lib/qr';
 import { claimUri, holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName } from '../lib/requests';
@@ -33,7 +33,7 @@ const named = (words: string, name: string) => words.replace('{name}', () => nam
 
 type Page =
   | { page: 'ask'; view: RequestView; example: Piece | null }
-  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: ShownDocument | null }
+  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: ShownDocument | null; unsigned: { by: string } | null }
   | { page: 'piece'; view: RequestView; piece: Piece; emailCodes: boolean }
   | { page: 'gone'; view: RequestView };
 
@@ -44,6 +44,21 @@ const isExpired = (request: TestimonialRequest) => !!request.expiresAt && reques
 /** The file its asker put with a letter's request. */
 const documentOn = async (view: RequestView, request: TestimonialRequest | null): Promise<RequestDocument | null> =>
   view.letter && request?.documentUrl ? documentOf(request.documentUrl) : null;
+/** The letter its asker put here before its author signed it, and the author it names. */
+async function unsignedOn(request: TestimonialRequest): Promise<{ by: string; claimId: number; file?: string } | null> {
+  if (!request.ownerKeyHash) return null;
+  const answer = await prisma.requestAnswer.findFirst({ where: { requestId: request.id, addsTo: null, signerKeyHash: request.ownerKeyHash } });
+  const claim = answer && (await prisma.claim.findUnique({ where: { id: answer.claimId } }));
+  const by = claim && unsignedBy(claim);
+  if (!by) return null;
+  const media = await prisma.image.findMany({ where: { claimId: claim.id } });
+  return { by, claimId: claim.id, file: letterOn(media)?.original };
+}
+/** For the page: only while the PDF there is the one that was put up. */
+async function unsignedNow(request: TestimonialRequest, document: RequestDocument | null) {
+  const there = document?.kind === 'pdf' ? await unsignedOn(request) : null;
+  return there && there.file === document!.digest ? { by: there.by } : null;
+}
 const askerOf = (request: TestimonialRequest) => request.subjectName || shortLink(request.subjectUri);
 
 /** The view's example, with the part of its words the view quotes. */
@@ -72,7 +87,7 @@ async function pageFor(view: RequestView, id: string | undefined): Promise<Page>
   const request = await requestFor(id);
   const document = request?.view === view.route ? await documentOn(view, request) : null;
   return request?.view === view.route
-    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document) }
+    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document), unsigned: await unsignedNow(request, document) }
     : { page: 'gone', view };
 }
 
@@ -272,7 +287,9 @@ async function letterFor(view: RequestView, request: TestimonialRequest, sent: a
   const address = `${getBaseUrl()}/${view.route}/${claimId}`;
   const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now, before: letterOn(media) });
   // The date on the letter is the date on the claim.
-  return { answering: { claimId, evidence: [file] }, claim: { effectiveDate: now.toISOString() } };
+  // The words of a PDF stay in the PDF. Its claim says which file it is, so two letters are two claims.
+  const which = sent.file !== undefined ? { statement: `${named(view.words.asked, askerOf(request))}. PDF ${file.digestMultibase}` } : {};
+  return { answering: { claimId, evidence: [file] }, claim: { effectiveDate: now.toISOString(), ...which } };
 }
 /** Names for the graph, from an asker with trust. */
 const graphNames = (hold: string | null, author: string, subjectName: string | null | undefined) => !hold && { name: author, subjectName };
@@ -301,16 +318,90 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   const said = readAnswer(view, req.body, !!video, await documentOn(view, request));
   if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
 
-  const letter = view.letter ? await letterFor(view, request, req.body, said, await nextClaimId()) : null;
-  const hold = await holdForAnswer(request);
-  req.answering = { requestId: request.id, signerKeyHash, hold, ...letter?.answering };
+  // Its author signs the letter that was put here for them: it stays where it is, and becomes theirs.
+  const there = view.letter && req.body.file !== undefined ? await unsignedOn(request) : null;
+  const corrects = there && there.file === req.body.file && (await prisma.claim.findUnique({ where: { id: there.claimId } }));
+  const letter = view.letter ? await letterFor(view, request, req.body, said, corrects ? corrects.id : await nextClaimId()) : null;
+  const hold = corrects ? await holdOn(corrects.id) : await holdForAnswer(request);
+  req.answering = { requestId: request.id, signerKeyHash, hold, ...letter?.answering, ...(corrects ? { corrects, takesOver: true } : {}) };
   req.body = {
     subject: request.subjectUri,
     ...said,
     ...graphNames(hold, said.author, request.subjectName),
     ...(video && { videoUrl: video }),
+    ...(corrects && corrects.sourceURI && { sourceURI: corrects.sourceURI }),
     ...letter?.claim,
   };
+  return next();
+}
+
+// POST /api/testimonial-requests/:token/unsigned { by, link, date } : the PDF the asker put here is
+// a letter somebody has signed by hand. It gets its page now, which says that they have not signed
+// it here; they still can, with the asker's link (prepareAnswer). LinkedClaims docs: the author is
+// the source of a claim, and somebody else can make it.
+export async function prepareUnsigned(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
+  const request = await requestFor(req.params.token);
+  const view = viewNamed(request?.view);
+  const key = keyHash(req.headers[KEY_HEADER]);
+  if (!request || !view?.letter || !key || request.ownerKeyHash !== key) return res.status(404).json({ error: 'Not found' });
+  const document = await documentOn(view, request);
+  if (document?.kind !== 'pdf') return res.status(400).json({ field: 'document', error: 'Add the PDF first' });
+  const there = await unsignedOn(request);
+  if (there) return res.json({ success: true, claim: { id: there.claimId } });
+
+  const by = typedName(req.body?.by);
+  if (!by) return res.status(400).json({ field: 'by', error: 'Write who signed it' });
+  const link = req.body.link ? await webLink(req.body.link) : null;
+  if (req.body.link && !link) return res.status(400).json({ field: 'link', error: view.words.linkWrong });
+  const date = req.body.date ? new Date(`${req.body.date}T00:00:00Z`) : null;
+  if (date && (isNaN(date.getTime()) || date > new Date())) return res.status(400).json({ field: 'date', error: 'Choose the date on the letter' });
+
+  const letter = await letterFor(view, request, { file: document.digest, signedBefore: true }, { author: by }, await nextClaimId());
+  req.answering = { requestId: request.id, signerKeyHash: key, hold: await holdForAnswer(request), unsignedBy: by, ...letter.answering };
+  req.body = {
+    subject: request.subjectUri,
+    claim: view.claim,
+    // Whoever puts it here knows it from its author.
+    howKnown: 'SECOND_HAND',
+    author: by,
+    ...(link && { sourceURI: link }),
+    ...letter.claim,
+    ...(date && { effectiveDate: date.toISOString() }),
+  };
+  return next();
+}
+
+// POST /api/claims/:id/vouch { words, name } : somebody says how they know that the author a
+// letter names signed it. A claim about the claim, theirs to take down.
+export async function prepareVouch(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
+  const id = isPieceId(req.params.id) ? Number(req.params.id) : 0;
+  const [claim, answer] = await Promise.all([prisma.claim.findUnique({ where: { id } }), prisma.requestAnswer.findUnique({ where: { claimId: id } })]);
+  if (!claim || !answer || answer.addsTo || !unsignedBy(claim)) return res.status(404).json({ error: 'Not found' });
+  const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
+  if (!signerKeyHash) return res.status(400).json({ error: 'A key is required' });
+  const saved = await prisma.requestAnswer.findFirst({ where: { addsTo: id, signerKeyHash } });
+  if (saved) return res.json({ success: true, claim: { id: saved.claimId } });
+
+  const words = typeof req.body?.words === 'string' ? req.body.words.trim() : '';
+  if (!words) return res.status(400).json({ field: 'words', error: 'Write how you know' });
+  if (words.length > MAX_VOUCH) return res.status(400).json({ field: 'words', error: `Up to ${MAX_VOUCH} letters` });
+  const author = typedName(req.body?.name);
+  if (!author) return res.status(400).json({ field: 'name', error: 'Write your name' });
+  req.answering = { requestId: answer.requestId, signerKeyHash, addsTo: id, vouches: true, hold: (await holdOn(id)) ? 'added-to-held-answer' : null };
+  req.body = { subject: claimUri(id), claim: VOUCH, statement: words, author, howKnown: 'FIRST_HAND' };
+  return next();
+}
+const MAX_VOUCH = 600;
+
+// POST /internal/claims : this server says something itself, read on a public page. From our own
+// machines, with the internal key (lib/internalOnly).
+export async function prepareServerClaim(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
+  const { subject, claim, object, statement, sourceURI, effectiveDate } = req.body || {};
+  if (typeof sourceURI !== 'string' || !/^https:\/\//.test(sourceURI)) return res.status(400).json({ error: 'sourceURI is the page it was read on' });
+  if (typeof statement !== 'string' || !statement.trim()) return res.status(400).json({ error: 'statement is required' });
+  req.asServer = true;
+  req.user = undefined;
+  req.body = { subject: await webLink(subject), claim, object, statement: statement.trim(), sourceURI, effectiveDate, howKnown: 'WEB_DOCUMENT' };
   return next();
 }
 

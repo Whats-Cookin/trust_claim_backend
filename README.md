@@ -96,6 +96,14 @@ Its PDF is saved before the claim: the hash (`digestMultibase`) is on the eviden
 as `witness.evidence`, and `/api/claims/<id>/letter.pdf` returns that file byte for byte.
 Files are read and written in a process of their own, with a limit on time and memory.
 
+A letter signed by hand gets its page before its author signs it here (`/api/testimonial-requests/<token>/unsigned`).
+The claim names the author and says inside its signature that they did not make it (`witness.unsignedBy`).
+Others say how they know that the author signed it: a `VALIDATES` claim about the letter, shown as "As per" them.
+When the author signs, the letter becomes theirs at the same address.
+
+This server can also say something itself, read on a public page: `POST /internal/claims`, with the internal key
+(`src/lib/internalOnly.ts`). `sourceURI` is that page. What it says about a letter's author shows under the letter.
+
 Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-noto-core`, `fonts-noto-cjk`).
 
 ## Run the application locally
