@@ -20,10 +20,8 @@ export interface RequestView {
   route: string;
   /** Claim type its answers are saved as (LinkedClaims docs/field-reference.md). */
   claim: string;
-  /** Does the person answering give stars? A rating has them, an endorsement does not. */
+  /** Can the person answering give stars? A rating has them, an endorsement does not. */
   stars: boolean;
-  /** How the finished piece looks. */
-  look: 'card';
   /** A saved claim shown on the ask page. `quote` is a part of its statement, word for word. */
   example?: { claimId: number; quote?: string; crop?: Crop };
   /** {name} is the person who asked. */

@@ -106,6 +106,21 @@ function preview(page: Page): { title: string; description: string; url: string;
   }
 }
 
+/** The page's heading, there before the app is: these links open on phones, in someone else's in-app browser. */
+function firstPaint(page: Page): string {
+  const { words, route } = page.view;
+  const heading = {
+    ask: () => `${words.title} ${words.titleWord}`,
+    request: () => (page.page === 'request' && !page.expired ? named(words.asked, page.name) : ''),
+    piece: () => (page.page === 'piece' ? page.piece.on.name : ''),
+    gone: () => '',
+  }[page.page]();
+  const large = page.page === 'ask';
+  return `<div style="min-height:100vh;background:#fafaf8;color:#1a1a1a;font-family:'Public Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" data-view="${route}">` +
+    `<div style="height:57px;background:#fff;border-bottom:1px solid #dcdcd8;box-sizing:border-box;padding:12px 16px 0 57px;font-weight:700;font-size:18px;line-height:32px">LinkedTrust</div>` +
+    `<h1 style="max-width:664px;margin:0 auto;padding:${large ? 40 : 28}px 16px;font-size:${large ? 36 : 24}px;line-height:1.2;font-weight:700">${escapeHtml(heading)}</h1></div>`;
+}
+
 export function renderPage(view: RequestView) {
   return async (req: Request, res: Response): Promise<any> => {
     const shell = spaShell();
@@ -125,7 +140,8 @@ export function renderPage(view: RequestView) {
     ].join('\n    ');
     const html = shell
       .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(title)}</title>`)
-      .replace('</head>', () => `${head}\n  </head>`);
+      .replace('</head>', () => `${head}\n  </head>`)
+      .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 
     // The same app nginx serves without a policy; helmet's is for the API (see renderInvitePage).
     res.removeHeader('Content-Security-Policy');
@@ -228,6 +244,7 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   const author = typedName(name);
   if (!author) return res.status(400).json({ field: 'name', error: 'Write your name' });
 
+  const given = view.stars && [1, 2, 3, 4, 5].includes(stars) ? (stars as number) : null;
   const hold = await holdForAnswer(request);
   req.answering = { requestId: request.id, signerKeyHash, hold };
   req.body = {
@@ -239,7 +256,7 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
     // Names for the graph, from an asker with trust.
     ...(!hold && { name: author, subjectName: request.subjectName }),
     ...(video && { videoUrl: video }),
-    ...(view.stars && stars ? { stars, score: (Number(stars) - 2.5) / 2.5 } : {}),
+    ...(given && { stars: given, score: (given - 2.5) / 2.5 }), // field-reference.md: score from stars
   };
   return next();
 }

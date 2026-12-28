@@ -6,7 +6,6 @@ export const endorsement: RequestView = {
   route: 'endorsement',
   claim: 'ENDORSES',
   stars: false,
-  look: 'card',
   example: exampleId
     ? {
         claimId: exampleId,
