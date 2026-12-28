@@ -6,13 +6,13 @@
 // post shows its own title and picture, and the page opens with its data already in it.
 
 import { NextFunction, Request, Response } from 'express';
-import type { TestimonialRequest } from '@prisma/client';
+import type { Image, TestimonialRequest } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
-import { documentOf, MAX_LETTER, RequestDocument } from '../lib/letter/documents';
-import { letterProblem, makeLetter } from '../lib/letter/letter';
+import { documentOf, MAX_LETTER, RequestDocument, shown, ShownDocument } from '../lib/letter/documents';
+import { letterOn, letterProblem, makeLetter } from '../lib/letter/letter';
 import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS } from '../lib/piece';
 import { askPost, piecePicture, piecePost, requestPost } from '../lib/pieceImage';
 import { qrSvg } from '../lib/qr';
@@ -33,7 +33,7 @@ const named = (words: string, name: string) => words.replace('{name}', () => nam
 
 type Page =
   | { page: 'ask'; view: RequestView; example: Piece | null }
-  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: RequestDocument | null }
+  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: ShownDocument | null }
   | { page: 'piece'; view: RequestView; piece: Piece; emailCodes: boolean }
   | { page: 'gone'; view: RequestView };
 
@@ -70,8 +70,9 @@ async function pageFor(view: RequestView, id: string | undefined): Promise<Page>
     return piece?.view === view.route ? { page: 'piece', view, piece, emailCodes: canSendCodes() } : { page: 'gone', view };
   }
   const request = await requestFor(id);
+  const document = request?.view === view.route ? await documentOn(view, request) : null;
   return request?.view === view.route
-    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: await documentOn(view, request) }
+    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document) }
     : { page: 'gone', view };
 }
 
@@ -267,10 +268,10 @@ function readAnswer(view: RequestView, sent: any, hasVideo: boolean, document: R
   };
 }
 /** The letter as a PDF, to be signed and saved with its claim. */
-async function letterFor(view: RequestView, request: TestimonialRequest, sent: any, said: { statement?: string; author: string }, claimId: number) {
+async function letterFor(view: RequestView, request: TestimonialRequest, sent: any, said: { statement?: string; author: string }, claimId: number, media: Image[] = []) {
   const now = new Date();
   const address = `${getBaseUrl()}/${view.route}/${claimId}`;
-  const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now });
+  const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now, before: letterOn(media) });
   // The date on the letter is the date on the claim.
   return { answering: { claimId, evidence: [file] }, claim: { effectiveDate: now.toISOString() } };
 }
@@ -350,7 +351,7 @@ export async function prepareCorrection(req: AuthRequest, res: Response, next: N
   if (responses) return res.status(409).json({ error: 'Someone has responded to these words, so they can’t change.' });
   const said = readAnswer(view, req.body, media.some(isVideo), await documentOn(view, request));
   if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
-  const letter = view.letter ? await letterFor(view, request!, req.body, said, claim.id) : null;
+  const letter = view.letter ? await letterFor(view, request!, req.body, said, claim.id, media) : null;
 
   req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, corrects: claim, ...letter?.answering };
   req.body = {

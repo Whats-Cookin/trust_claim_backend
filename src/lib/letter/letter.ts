@@ -3,7 +3,7 @@
 
 import type { Image, Prisma } from '@prisma/client';
 import sharp from 'sharp';
-import { inkPicture } from '../media';
+import { inkPicture, isLetter } from '../media';
 import { qrSvg } from '../qr';
 import { documentOf, fetchFile, MAX_LETTER, pagesOf, RequestDocument, store } from './documents';
 import * as jobs from './jobs';
@@ -16,7 +16,6 @@ type Box = keyof typeof BOXES;
 export interface Sheet extends Record<Box, string> {
   heading: string;
   logo: string | null;
-  ink: string | null;
 }
 /** Kept with the PDF, in the metadata of its evidence row. */
 interface LetterMeta {
@@ -25,6 +24,8 @@ interface LetterMeta {
   filename: string;
   /** drawn, typed (their name in a script), or before: it was on the PDF when it came. */
   signature: 'drawn' | 'typed' | 'before';
+  /** The drawn name. */
+  ink: string | null;
   /** Null: the letter came as a PDF. */
   sheet: Sheet | null;
 }
@@ -32,6 +33,7 @@ export interface Letter {
   pdf: string;
   filename: string;
   signature: LetterMeta['signature'];
+  ink: string | null;
   sheet: Sheet | null;
   /** Pictures of the pages, when it came as a PDF. */
   pages: { src: string; width: number; height: number; text: string }[];
@@ -49,6 +51,9 @@ async function logoPicture(sent: unknown): Promise<Buffer | null> {
   if (!data) return null;
   return sharp(Buffer.from(data, 'base64'), { limitInputPixels: 25_000_000 }).rotate().resize({ width: 900, height: 360, fit: 'inside', withoutEnlargement: true }).png().toBuffer().catch(() => null);
 }
+
+/** A picture that was on the letter before it was corrected, and stays: it is named by its address. */
+const kept = (sent: unknown, before: string | null | undefined): Promise<Buffer> | null => (before && sent === before ? fetchFile(before) : null);
 
 export type Said = { statement?: string; author: string };
 export type Evidence = Omit<Prisma.ImageCreateManyInput, 'claimId'>;
@@ -70,10 +75,10 @@ export function letterProblem(sent: any, document: RequestDocument | null): Wron
  * Makes the PDF, saves it, and says what goes on the claim as evidence. The claim's id is taken
  * first, because the code on the letter opens the claim's page.
  */
-export async function makeLetter(sent: any, said: Said, about: { address: string; subject: string; documentUrl: string | null; now: Date }): Promise<Evidence> {
-  const { address, subject, documentUrl, now } = about;
+export async function makeLetter(sent: any, said: Said, about: { address: string; subject: string; documentUrl: string | null; now: Date; before: LetterMeta | null }): Promise<Evidence> {
+  const { address, subject, documentUrl, now, before } = about;
   const when = day(now);
-  const inkData = await inkPicture(sent.ink);
+  const inkData = (await kept(sent.ink, before?.ink)) ?? (await inkPicture(sent.ink));
   const marks = { address, qr: qrSvg(address), ink: inkData };
   const filename = `Recommendation letter for ${subject}.pdf`.replace(/[\\/:*?"<>|]+/g, ' ');
 
@@ -88,7 +93,7 @@ export async function makeLetter(sent: any, said: Said, about: { address: string
   } else {
     const box = Object.fromEntries(Object.entries(BOXES).map(([name, max]) => [name, typed(sent.letter?.[name], max)])) as Record<Box, string>;
     const heading = `Re: ${subject}`;
-    const logoData = await logoPicture(sent.letter?.logo);
+    const logoData = (await kept(sent.letter?.logo, before?.sheet?.logo)) ?? (await logoPicture(sent.letter?.logo));
     pdf = await jobs.writeLetter(
       {
         heading, when, name: said.author, org: box.org, greeting: box.greeting, closing: box.closing,
@@ -99,13 +104,21 @@ export async function makeLetter(sent: any, said: Said, about: { address: string
       logoData,
       marks
     );
-    const [logo, ink] = await Promise.all([logoData, inkData].map((data, i) => (data ? store(data, 'letters/parts', i ? 'name.png' : 'logo.png', 'image/png').then((s) => s.url) : null)));
-    sheet = { ...box, heading, logo, ink };
+    sheet = { ...box, heading, logo: await part(logoData, 'logo.png') };
   }
   const { url, digest } = await store(pdf, 'letters/signed', filename, 'application/pdf');
   pagesOf(url, pdf).catch(console.error); // ready by the time someone looks
-  const metadata: LetterMeta = { type: 'letter', contentType: 'application/pdf', filename, signature, sheet };
+  const ink = signature === 'drawn' ? await part(inkData, 'name.png') : null;
+  const metadata: LetterMeta = { type: 'letter', contentType: 'application/pdf', filename, signature, ink, sheet };
   return { url, digestMultibase: digest, metadata: metadata as unknown as Prisma.InputJsonValue, effectiveDate: now, owner: '', signature: digest };
+}
+
+const part = async (picture: Buffer | null, name: string): Promise<string | null> => (picture ? (await store(picture, 'letters/parts', name, 'image/png')).url : null);
+
+/** What is kept with the newest letter among a claim's evidence. */
+export function letterOn(media: Image[]): LetterMeta | null {
+  const row = media.filter(isLetter).sort((a, b) => a.id - b.id).pop();
+  return row ? (row.metadata as unknown as LetterMeta) : null;
 }
 
 /** The lines under the name: the title, and the organization when the title doesn't have it. */
@@ -114,8 +127,8 @@ export const roleLines = ({ title, org }: Pick<Sheet, 'title' | 'org'>): string[
 
 /** A letter on a claim, as its page shows it. */
 export async function letterOf(claimId: number, row: Image): Promise<Letter> {
-  const { filename, signature, sheet } = row.metadata as unknown as LetterMeta;
+  const { filename, signature, ink, sheet } = row.metadata as unknown as LetterMeta;
   const at = `/api/claims/${claimId}/letter`;
   const pages = sheet ? [] : await pagesOf(row.url);
-  return { pdf: `${at}.pdf?v=${row.id}`, filename, signature, sheet, pages: pages.map((page, i) => ({ ...page, src: `${at}/${i + 1}.jpg?v=${row.id}` })) };
+  return { pdf: `${at}.pdf?v=${row.id}`, filename, signature, ink, sheet, pages: pages.map((page, i) => ({ ...page, src: `${at}/${i + 1}.jpg?v=${row.id}` })) };
 }

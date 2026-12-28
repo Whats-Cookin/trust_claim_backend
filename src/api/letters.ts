@@ -5,7 +5,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { TestimonialRequest } from '@prisma/client';
 import multer from 'multer';
 import { prisma } from '../lib/prisma';
-import { documentOf, fetchFile, keepDocument, MAX_FILE, pageFile, problemWith } from '../lib/letter/documents';
+import { documentOf, fetchFile, keepDocument, MAX_FILE, pageFile, problemWith, shown } from '../lib/letter/documents';
 import { isLetter } from '../lib/media';
 import { KEY_HEADER, keyHash } from '../lib/requests';
 import { viewNamed } from '../views';
@@ -45,7 +45,7 @@ export async function putDocument(req: Request, res: Response): Promise<any> {
     // Browsers send the name as UTF-8; multer reads it as latin1.
     const kept = await keepDocument(req.file.buffer, Buffer.from(req.file.originalname || '', 'latin1').toString('utf8'));
     await prisma.testimonialRequest.update({ where: { id: request.id }, data: { documentUrl: kept.url } });
-    return res.json({ document: kept.document });
+    return res.json({ document: shown(req.params.token, kept.document) });
   } catch (error) {
     const problem = problemWith(error);
     if (!problem) throw error;

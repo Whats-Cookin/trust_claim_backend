@@ -21,7 +21,7 @@
     if d.ink {
       image("/ink.png", height: 48pt, width: 220pt, fit: "contain", alt: d.name)
     } else {
-      text(font: script, size: 40pt, fill: rgb("#1b2a57"), top-edge: "bounds", bottom-edge: "bounds", d.name)
+      text(font: script, size: calc.min(40pt, 800pt / d.name.clusters().len()), fill: rgb("#1b2a57"), top-edge: "bounds", bottom-edge: "bounds", d.name)
     }
     v(10pt, weak: true)
     strong(d.name)

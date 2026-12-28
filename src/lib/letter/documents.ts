@@ -33,6 +33,16 @@ export type RequestDocument = { name: string; digest: string } & (
   | { kind: 'text'; text: string }
 );
 
+type Shown<D> = D extends { kind: 'pdf' } ? Omit<D, 'pages'> & { src: string; pages: (PagePicture & { src: string })[] } : D;
+export type ShownDocument = Shown<RequestDocument>;
+/** The file with the addresses its pages have for whoever holds the link. */
+export function shown(token: string, document: RequestDocument): ShownDocument {
+  if (document.kind !== 'pdf') return document;
+  const at = `/api/testimonial-requests/${token}/document`;
+  const version = document.digest.slice(-12);
+  return { ...document, src: `${at}.pdf?v=${version}`, pages: document.pages.map((page, i) => ({ ...page, src: `${at}/${i + 1}.jpg?v=${version}` })) };
+}
+
 const CACHE_DIR = path.join(process.cwd(), 'badge-cache', 'letters');
 const sha256 = (data: Buffer | string) => crypto.createHash('sha256').update(data).digest();
 const cached = (url: string, file: string) => path.join(CACHE_DIR, sha256(url).toString('hex').slice(0, 40), file);
