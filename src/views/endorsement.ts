@@ -20,7 +20,7 @@ export const endorsement: RequestView = {
     titleWord: 'endorsement',
     line: 'Digitally signed, for you to share.',
     steps: [
-      { icon: 'send', text: 'Send the link you get to someone who knows your work' },
+      { icon: 'send', text: 'Send your link to someone who knows your work' },
       { icon: 'award', text: 'Their endorsement shows up here' },
     ],
     name: 'Your name',
