@@ -11,7 +11,7 @@ import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
-import { attachVideo, isDrawnName, isOwnMediaUrl } from '../lib/media';
+import { attachVideo, isDrawnName, isLetter, isOwnMediaUrl, isPhotoOrVideo } from '../lib/media';
 import { Answering, claimUri, holdForAnswer, KEY_HEADER, keyHash, signerUri } from '../lib/requests';
 import { getBaseUrl, isValidUri, userIdToUri } from '../lib/validators';
 import { findLinkedSubjects } from './identity';
@@ -79,6 +79,11 @@ function formatMediaRecord(img: any) {
 function drawnNameOf(media: Image[]): { drawnName?: { url: string; digestMultibase: string | null; effectiveDate: Date } } {
   const drawn = media.filter(isDrawnName).sort((a, b) => a.id - b.id).pop();
   return drawn ? { drawnName: { url: drawn.url, digestMultibase: drawn.digestMultibase, effectiveDate: drawn.effectiveDate } } : {};
+}
+/** The newest letter among a claim's evidence: the file, and the hash to check it against. */
+function letterOn(media: Image[]): { document?: { url: string; contentType: string; digestMultibase: string | null; effectiveDate: Date } } {
+  const row = media.filter(isLetter).sort((a, b) => a.id - b.id).pop();
+  return row ? { document: { url: `${getBaseUrl()}/api/claims/${row.claimId}/letter.pdf`, contentType: 'application/pdf', digestMultibase: row.digestMultibase, effectiveDate: row.effectiveDate } } : {};
 }
 function validateImageData(imageData: any, index: number): { isValid: boolean; error?: string; details?: any } {
   console.log(`Validating image ${index}:`, {
@@ -694,7 +699,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const answering = req.answering;
     // An answer its signer corrects keeps its id, and with it its address.
     const corrects = answering?.corrects ?? null;
-    const answerId = answering && !answering.addsTo ? corrects?.id ?? (await nextClaimId()) : null;
+    const answerId = answering && !answering.addsTo ? corrects?.id ?? answering.claimId ?? (await nextClaimId()) : null;
     const anonymousSigner = answerId && !signedInId ? signerUri(answerId) : null;
 
     // Prepare claim data
@@ -837,7 +842,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // Legacy: replace:true with no explicit id deletes this exact duplicate; the
     // key is unique, so this is unambiguous. Without replace -> 409.
     // What a signer adds can differ in its object alone; prepareAddition looks for repeats.
-    if (!replaceTarget && !answering?.addsTo) {
+    // Two letters can differ in their file alone.
+    if (!replaceTarget && !answering?.addsTo && !answering?.evidence) {
       const exactDuplicate = await prisma.claim.findFirst({
         where: {
           subject: claimData.subject,
@@ -903,6 +909,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             via: keptClientProof ? 'ethereum-signature' : via,
             ...(answering?.addsTo && { signerOf: claimUri(answering.addsTo) }),
             ...(answering && claimData.author && { typedName: claimData.author }),
+            ...(answering?.evidence && { evidence: answering.evidence.map((file) => file.digestMultibase!) }),
             ...(corrects?.proof && { corrects: JSON.parse(corrects.proof).created }),
           },
           answering?.sawEmailCode ? undefined : signedInId ?? undefined
@@ -939,6 +946,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             ON CONFLICT (claim_id) DO NOTHING
           `;
         }
+        if (answering?.evidence) await tx.image.createMany({ data: answering.evidence.map((file) => ({ ...file, claimId: created.id })) });
         if (corrects) {
           await tx.edge.createMany({ data: edges });
           await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { name: created.claim, descrip: graphText(created) } });
@@ -1354,8 +1362,9 @@ export async function getClaim(req: Request, res: Response): Promise<Response | 
     const response = {
       success: true,
       claim,
-      images: images.filter((image) => !isDrawnName(image)).map(formatMediaRecord),
-      ...drawnNameOf(images)
+      images: images.filter(isPhotoOrVideo).map(formatMediaRecord),
+      ...drawnNameOf(images),
+      ...letterOn(images)
     };
 
     console.log('=== Response being sent ===');
@@ -1495,7 +1504,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     console.log('Fetching images for claims...');
     const allImages = (await prisma.image.findMany({
       where: { claimId: { in: claimIds } }
-    })).filter((image) => !isDrawnName(image));
+    })).filter(isPhotoOrVideo);
     
     console.log(`Found ${allImages.length} total images`);
     
@@ -1537,7 +1546,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
       if (endorsementIds.length > 0) {
         const endorsementImagesRaw = (await prisma.image.findMany({
           where: { claimId: { in: endorsementIds } }
-        })).filter((image) => !isDrawnName(image));
+        })).filter(isPhotoOrVideo);
 
         // Group endorsement images
         endorsementImages = endorsementImagesRaw.reduce((acc, img) => {
@@ -1629,7 +1638,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
 
 
 /** Claim ids come from the table's own sequence. */
-async function nextClaimId(): Promise<number> {
+export async function nextClaimId(): Promise<number> {
   const [row] = await prisma.$queryRaw<{ id: bigint }[]>`SELECT nextval(pg_get_serial_sequence('"Claim"', 'id')) AS id`;
   return Number(row.id);
 }

@@ -7,7 +7,8 @@ import sharp from 'sharp';
 import type { OverlayOptions } from 'sharp';
 import type { Crop, Look, RequestView } from '../views';
 import { prisma } from './prisma';
-import { isDrawnName, isVideo, videoStill } from './media';
+import { pageFile } from './letter/documents';
+import { isLetter, isPhotoOrVideo, isVideo, videoStill } from './media';
 import { Piece } from './piece';
 import { qrSvg } from './qr';
 import { shortLink } from './requests';
@@ -141,11 +142,18 @@ async function stillOf(piece: Piece): Promise<Buffer | null> {
     const still = await videoStill(video);
     return still ? fs.readFileSync(still.file) : null;
   }
-  const photo = media.find((m) => !isDrawnName(m));
+  const photo = media.find(isPhotoOrVideo);
   if (!photo) return null;
   if (photo.url.startsWith('data:')) return Buffer.from(photo.url.split(',')[1] ?? '', 'base64');
   const reply = await fetch(photo.url).catch(() => null);
   return reply?.ok ? Buffer.from(await reply.arrayBuffer()) : null;
+}
+
+/** The first page of a letter. */
+async function letterPage(piece: Piece): Promise<Buffer | null> {
+  const letter = (await prisma.image.findMany({ where: { claimId: piece.id }, orderBy: { id: 'desc' } })).find(isLetter);
+  const file = letter && (await pageFile(letter.url, 1));
+  return file ? fs.readFileSync(file) : null;
 }
 
 const playMark = (x: number, y: number, r: number) =>
@@ -153,6 +161,8 @@ const playMark = (x: number, y: number, r: number) =>
 
 /** The finished piece as a picture to keep. */
 export async function piecePicture(piece: Piece, look = PLAIN): Promise<Buffer> {
+  const page = piece.letter && (await letterPage(piece));
+  if (page) return sharp(page).png().toBuffer();
   const W = 1080;
   const still = await stillOf(piece);
   const margin = still ? 48 : 60;
@@ -177,6 +187,8 @@ const asPost = (layers: OverlayOptions[], background: string) =>
 /** What a post shows for a finished piece. */
 export async function piecePost(piece: Piece, look: Look): Promise<Buffer> {
   const { width: W, height: H } = POST;
+  const page = piece.letter && (await letterPage(piece));
+  if (page) return letterPost(page, `Recommendation letter for ${piece.on.name}`, [piece.name, piece.when], look);
   const still = await stillOf(piece);
   const cardWidth = still ? 610 : 960;
   const face = await card(piece, cardWidth, still ? 1.35 : 1.75, still ? 190 : 230);
@@ -199,6 +211,32 @@ async function brand(left: number, top: number): Promise<OverlayOptions[]> {
   ];
 }
 
+/** A letter: its first page on the desk, and who it is for. */
+async function letterPost(page: Buffer, headline: string, small: string[], look: Look): Promise<Buffer> {
+  const { width: W, height: H } = POST;
+  const [paperWidth, left, top] = [470, W - 470 - 56, 48];
+  const paper = await sharp(page).resize({ width: paperWidth }).extract({ left: 0, top: 0, width: paperWidth, height: H - top }).png().toBuffer();
+  const blocks = [
+    await text(ink(cut(headline, 90), INK, true), 'ui', 50, left - 56 - 48, 10),
+    ...(await Promise.all(small.map((line) => text(ink(cut(line, 60), '#555555'), 'ui', 28, left - 56 - 48)))),
+  ];
+  const layers: OverlayOptions[] = [shadow(left, top, paperWidth, H, W, H + top + 20), { input: paper, left, top }, ...(await brand(56, 56))];
+  let y = 200;
+  for (const [i, block] of blocks.entries()) {
+    layers.push({ input: block.data, left: 56, top: y });
+    y += block.height + (i ? 14 : 30);
+  }
+  return asPost(await inside(layers), look.panel);
+}
+/** Cuts off what would stand over the lower edge of a post. */
+async function inside(layers: OverlayOptions[]): Promise<OverlayOptions[]> {
+  return Promise.all(layers.map(async (layer) => {
+    const { width = 0, height = 0 } = await sharp(layer.input as Buffer).metadata();
+    const seen = Math.min(height, POST.height - (layer.top ?? 0));
+    return seen === height ? layer : { ...layer, input: await sharp(layer.input as Buffer).extract({ left: 0, top: 0, width, height: seen }).png().toBuffer() };
+  }));
+}
+
 /** Text in the gradient of the page's headline. */
 async function gradientText(s: string, size: number, width: number): Promise<Block> {
   const shape = await text(ink(s, '#000000'), 'display', size, width);
@@ -210,8 +248,9 @@ async function gradientText(s: string, size: number, width: number): Promise<Blo
 /** What a post shows for a view's ask page: its headline beside the example. */
 export async function askPost(view: RequestView, example: Piece | null): Promise<Buffer> {
   const { width: W, height: H } = POST;
-  const still = example && (await stillOf(example));
-  const column = still ? 560 : 1040;
+  const still = example && !example.letter && (await stillOf(example));
+  const page = example?.letter && (await letterPage(example));
+  const column = still || page ? 560 : 1040;
   const first = await text(ink(view.words.title, INK, true), 'ui', 70, column);
   const second = await gradientText(view.words.titleWord, 78, column);
   const line = await text(ink(view.words.line, '#555555'), 'ui', 29, column - 20, 10);
@@ -225,6 +264,11 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
     layers.push({ input: await fill(still, width, top + 56, example.video?.crop), left, top: 0 });
     layers.push(shadow(left + 28, top, face.width, face.height, W, H), { input: face.data, left: left + 28, top });
   }
+  if (page) {
+    const [left, top] = [W - 470 - 40, 48];
+    const paper = await sharp(page).resize({ width: 470 }).extract({ left: 0, top: 0, width: 470, height: H - top }).png().toBuffer();
+    layers.push({ input: svg(W - 640, H, `<rect width="${W - 640}" height="${H}" fill="${view.look.panel}"/>`), left: 640, top: 0 }, { input: paper, left, top });
+  }
   layers.push(...(await brand(56, 56)));
   let y = 196;
   for (const [block, after] of [[first, 22], [second, 34], [line, 0]] as [Block, number][]) {
@@ -235,10 +279,10 @@ export async function askPost(view: RequestView, example: Piece | null): Promise
 }
 
 /** What a message shows for a request link: who is asking. */
-export async function requestPost(headline: string, look: Look): Promise<Buffer> {
+export async function requestPost(headline: string, effort: string, look: Look): Promise<Buffer> {
   const { width: W, height: H } = POST;
   const words = await text(ink(cut(headline, 110), INK, true), 'ui', 68, 1000, 14);
-  const line = await text(ink('Takes a minute. No account needed.', '#555555'), 'ui', 32, 1000);
+  const line = await text(ink(effort, '#555555'), 'ui', 32, 1000);
   const block = words.height + 40 + line.height;
   const top = Math.max(150, Math.round((H - block) / 2) + 30);
   return asPost([

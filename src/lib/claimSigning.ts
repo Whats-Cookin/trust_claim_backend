@@ -23,6 +23,7 @@ export interface Witness {
   via: WitnessVia;     // how the actor proved who they are
   onBehalfOf?: string; // a client key acting for someone it names
   signerOf?: string;   // a claim whose signer's key the actor held when making this one
+  evidence?: string[]; // digestMultibase of each file the claim was made with
   typedName?: string;  // the name the actor typed; nobody checked it
   corrects?: string;   // when the version of this claim that this one takes the place of was signed
   at: string;

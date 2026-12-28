@@ -75,6 +75,7 @@ Each view is one definition in `src/views`: its route, its words, its colors, th
 | Endorsement | `/endorsement` | `ENDORSES` |
 | Testimonial for a business | `/testimonial` | `rated` with stars, `ENDORSES` without |
 | Testimonial for a nonprofit | `/testimonial-nonprofit` | `ENDORSES` |
+| Recommendation letter | `/letter` | `ENDORSES`, with the PDF as evidence |
 
 Every view has the same pages:
 
@@ -87,8 +88,13 @@ Every view has the same pages:
 This server renders these pages, so a link shows its own title and picture. nginx sends each view's route here:
 
 ```nginx
-location ~ ^/(endorsement|testimonial|testimonial-nonprofit)(/|$) { proxy_pass http://127.0.0.1:<PORT>; ... }
+location ~ ^/(endorsement|testimonial|testimonial-nonprofit|letter)(/|$) { proxy_pass http://127.0.0.1:<PORT>; ... }
 ```
+
+A letter is written on a letterhead here, or signed on a PDF the person who asked uploaded (`src/lib/letter`).
+Its PDF is saved before the claim: the hash (`digestMultibase`) is on the evidence row and inside the claim's signature,
+as `witness.evidence`, and `/api/claims/<id>/letter.pdf` returns that file byte for byte.
+Files are read and written in a process of their own, with a limit on time and memory.
 
 Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-noto-core`, `fonts-noto-cjk`).
 
@@ -277,6 +283,7 @@ LT_MEDIA_READ_URLS=''
 
 # Request views (src/views): the saved claim shown as the example on each ask page. Unset: no example.
 ENDORSEMENT_EXAMPLE_CLAIM=''
+LETTER_EXAMPLE_CLAIM=''
 TESTIMONIAL_EXAMPLE_CLAIM=''
 TESTIMONIAL_NONPROFIT_EXAMPLE_CLAIM=''
 

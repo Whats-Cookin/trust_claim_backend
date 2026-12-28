@@ -44,9 +44,10 @@ async function inOwnProcess(name: string, args: unknown[]): Promise<unknown> {
         else resolve(done);
       });
       child.on('error', reject);
-      child.on('exit', () => {
+      // After an answer this changes nothing. Stopped by a limit, it was the file; anything else is ours.
+      child.on('exit', (code, signal) => {
         clearTimeout(late);
-        reject(new FileProblem('unreadable')); // after an answer this changes nothing
+        reject(signal ? new FileProblem('unreadable') : new Error(`${name} stopped with code ${code}`));
       });
       child.send({ name, args });
     });

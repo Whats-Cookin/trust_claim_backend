@@ -11,6 +11,8 @@ import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
 import { canSendCodes, checkCode, emailAddress, sendCode } from '../lib/emailCodes';
 import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, videoStill } from '../lib/media';
+import { documentOf, MAX_LETTER, RequestDocument } from '../lib/letter/documents';
+import { letterProblem, makeLetter } from '../lib/letter/letter';
 import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS } from '../lib/piece';
 import { askPost, piecePicture, piecePost, requestPost } from '../lib/pieceImage';
 import { qrSvg } from '../lib/qr';
@@ -19,6 +21,7 @@ import { userIssuerDid } from '../lib/userIdentity';
 import { getBaseUrl } from '../lib/validators';
 import { webLink } from '../lib/webLink';
 import { quoted, RATED, RequestView, viewNamed } from '../views';
+import { nextClaimId } from './claims';
 import { hashInviteToken, readAsker, spaShell } from './testimonialRequests';
 
 const MAX_WORDS = 5000;
@@ -30,14 +33,17 @@ const named = (words: string, name: string) => words.replace('{name}', () => nam
 
 type Page =
   | { page: 'ask'; view: RequestView; example: Piece | null }
-  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean }
+  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: RequestDocument | null }
   | { page: 'piece'; view: RequestView; piece: Piece; emailCodes: boolean }
   | { page: 'gone'; view: RequestView };
 
-async function requestFor(token: string): Promise<TestimonialRequest | null> {
+export async function requestFor(token: string): Promise<TestimonialRequest | null> {
   return isToken(token) ? prisma.testimonialRequest.findUnique({ where: { tokenHash: hashInviteToken(token) } }) : null;
 }
 const isExpired = (request: TestimonialRequest) => !!request.expiresAt && request.expiresAt < new Date();
+/** The file its asker put with a letter's request. */
+const documentOn = async (view: RequestView, request: TestimonialRequest | null): Promise<RequestDocument | null> =>
+  view.letter && request?.documentUrl ? documentOf(request.documentUrl) : null;
 const askerOf = (request: TestimonialRequest) => request.subjectName || shortLink(request.subjectUri);
 
 /** The view's example, with the part of its words the view quotes. */
@@ -65,7 +71,7 @@ async function pageFor(view: RequestView, id: string | undefined): Promise<Page>
   }
   const request = await requestFor(id);
   return request?.view === view.route
-    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request) }
+    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: await documentOn(view, request) }
     : { page: 'gone', view };
 }
 
@@ -90,15 +96,15 @@ function preview(page: Page): { title: string; description: string; url: string;
     case 'request':
       return {
         title: named(view.words.asked, page.name),
-        description: 'Takes a minute. No account needed.',
+        description: view.words.effort,
         url: `${root}/${page.token}`,
         image: `${root}/${page.token}/post.jpg`,
         index: false,
       };
     case 'piece':
       return {
-        title: `${page.piece.name} on ${page.piece.on.name}`,
-        description: page.piece.words.slice(0, 200),
+        title: page.piece.letter ? named(view.words.asked, page.piece.on.name) : `${page.piece.name} on ${page.piece.on.name}`,
+        description: page.piece.letter ? `${page.piece.name}, ${page.piece.when}` : page.piece.words.slice(0, 200),
         url: page.piece.address,
         image: `${root}/${page.piece.id}/post.jpg?v=${page.piece.version}`,
         index: false,
@@ -176,7 +182,7 @@ export function renderPost(view: RequestView) {
     const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}:${page.name}` : `post:${page.piece.id}:${page.piece.version}`;
     const picture = await once(key, () =>
       page.page === 'ask' ? askPost(view, page.example)
-        : page.page === 'request' ? requestPost(named(view.words.asked, page.name), view.look)
+        : page.page === 'request' ? requestPost(named(view.words.asked, page.name), view.words.effort, view.look)
           : piecePost(page.piece, view.look));
     return res.type('jpg').set('Cache-Control', DAY).send(picture);
   };
@@ -241,10 +247,14 @@ export async function changeRequest(req: Request, res: Response): Promise<any> {
 }
 
 /** What a signer sent, as the body of the view's claim, or what is wrong and in which box. */
-function readAnswer(view: RequestView, sent: any, hasVideo: boolean) {
-  const statement = typeof sent?.words === 'string' ? sent.words.trim() : '';
-  if (!statement && !hasVideo) return { field: 'words', error: 'Write a few words or record a video' };
-  if (statement.length > MAX_WORDS) return { field: 'words', error: `Up to ${MAX_WORDS} letters` };
+function readAnswer(view: RequestView, sent: any, hasVideo: boolean, document: RequestDocument | null) {
+  const wrong = view.letter && letterProblem(sent, document);
+  if (wrong) return wrong;
+  // The words of a PDF stay in the PDF.
+  const statement = typeof sent?.words === 'string' && sent.file === undefined ? sent.words.trim() : '';
+  if (!statement && !hasVideo && !view.letter) return { field: 'words', error: 'Write a few words or record a video' };
+  const max = view.letter ? MAX_LETTER : MAX_WORDS;
+  if (statement.length > max) return { field: 'words', error: `Up to ${max} letters` };
   const author = typedName(sent?.name);
   if (!author) return { field: 'name', error: 'Write your name' };
   const given = view.stars && [1, 2, 3, 4, 5].includes(sent.stars) ? (sent.stars as number) : null;
@@ -255,6 +265,14 @@ function readAnswer(view: RequestView, sent: any, hasVideo: boolean) {
     author,
     ...(given && { stars: given, score: (given - 2.5) / 2.5 }), // field-reference.md: score from stars
   };
+}
+/** The letter as a PDF, to be signed and saved with its claim. */
+async function letterFor(view: RequestView, request: TestimonialRequest, sent: any, said: { statement?: string; author: string }, claimId: number) {
+  const now = new Date();
+  const address = `${getBaseUrl()}/${view.route}/${claimId}`;
+  const file = await makeLetter(sent, said, { address, subject: askerOf(request), documentUrl: request.documentUrl, now });
+  // The date on the letter is the date on the claim.
+  return { answering: { claimId, evidence: [file] }, claim: { effectiveDate: now.toISOString() } };
 }
 /** Names for the graph, from an asker with trust. */
 const graphNames = (hold: string | null, author: string, subjectName: string | null | undefined) => !hold && { name: author, subjectName };
@@ -280,16 +298,18 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
     return res.status(409).json({ changed: true, error: 'The link above has changed. Check it, then sign.' });
   }
   const video = typeof videoUrl === 'string' && isOwnMediaUrl(videoUrl) ? videoUrl : null;
-  const said = readAnswer(view, req.body, !!video);
-  if ('error' in said) return res.status(400).json(said);
+  const said = readAnswer(view, req.body, !!video, await documentOn(view, request));
+  if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
 
+  const letter = view.letter ? await letterFor(view, request, req.body, said, await nextClaimId()) : null;
   const hold = await holdForAnswer(request);
-  req.answering = { requestId: request.id, signerKeyHash, hold };
+  req.answering = { requestId: request.id, signerKeyHash, hold, ...letter?.answering };
   req.body = {
     subject: request.subjectUri,
     ...said,
     ...graphNames(hold, said.author, request.subjectName),
     ...(video && { videoUrl: video }),
+    ...letter?.claim,
   };
   return next();
 }
@@ -328,15 +348,17 @@ export async function prepareCorrection(req: AuthRequest, res: Response, next: N
   const view = viewNamed(request?.view);
   if (!view) return res.status(404).json({ error: 'Not found' });
   if (responses) return res.status(409).json({ error: 'Someone has responded to these words, so they can’t change.' });
-  const said = readAnswer(view, req.body, media.some(isVideo));
-  if ('error' in said) return res.status(400).json(said);
+  const said = readAnswer(view, req.body, media.some(isVideo), await documentOn(view, request));
+  if ('error' in said) return res.status('changed' in said ? 409 : 400).json(said);
+  const letter = view.letter ? await letterFor(view, request!, req.body, said, claim.id) : null;
 
-  req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, corrects: claim };
+  req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, corrects: claim, ...letter?.answering };
   req.body = {
     subject: claim.subject,
     sourceURI: claim.sourceURI ?? signerUri(claim.id),
     ...said,
     ...graphNames(hold, said.author, request!.subjectName),
+    ...letter?.claim,
   };
   return next();
 }

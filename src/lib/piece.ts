@@ -5,7 +5,8 @@ import type { Claim } from '@prisma/client';
 import { prisma } from './prisma';
 import type { Crop } from '../views';
 import { isSharedMail } from './emailCodes';
-import { isDrawnName, isVideo, knownStill, videoStill } from './media';
+import { isDrawnName, isLetter, isPhotoOrVideo, isVideo, knownStill, videoStill } from './media';
+import { day, Letter, letterOf } from './letter/letter';
 import { claimUri, shortLink, signerUri } from './requests';
 import { serverDid } from './userIdentity';
 import { getBaseUrl } from './validators';
@@ -35,6 +36,8 @@ export interface Piece {
   when: string;
   video: { url: string; still: string; seconds: number | null; ratio: number | null; crop?: Crop } | null;
   photo: string | null;
+  /** When it is a letter: the letter, and its PDF. */
+  letter: Letter | null;
   picture: string;
   /** Changes when something is added or corrected, so no copy of a picture goes stale. */
   version: number;
@@ -66,8 +69,6 @@ function witnessedSignIn(claim: Claim): Piece['signIns'][number] | null {
 const STILL_WAIT_MS = 5000;
 const within = <T>(ms: number, work: Promise<T>): Promise<T | null> =>
   Promise.race([work.catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), ms))]);
-
-const day = (date: Date) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date);
 
 /** The claim this server makes when a code it emailed to a signer comes back (api/requestViews). */
 export const EMAIL_CLAIM = { claim: 'HAS_ACCOUNT', aspect: 'email' };
@@ -101,7 +102,8 @@ export async function loadPiece(id: number): Promise<Piece | null> {
   const givenLink = added.filter((c) => c.claim === 'SAME_AS' && c.howKnown !== 'VERIFIED_LOGIN' && isWeb(c.object)).pop()?.object ?? null;
   const source = isWeb(claim.sourceURI) && claim.sourceURI !== signerUri(id) && !isAccount(claim.sourceURI) ? claim.sourceURI : null;
   const video = media.find(isVideo);
-  const photo = media.find((m) => !isVideo(m) && !isDrawnName(m));
+  const photo = media.find((m) => !isVideo(m) && isPhotoOrVideo(m));
+  const letter = media.find(isLetter);
   const still = video ? knownStill(video) ?? (await within(STILL_WAIT_MS, videoStill(video))) : null;
   const view = answer?.request.view ?? null;
   const signedAt = Math.floor(claim.createdAt.getTime() / 1000);
@@ -130,6 +132,7 @@ export async function loadPiece(id: number): Promise<Piece | null> {
         }
       : null,
     photo: photo ? `/api/images/${photo.id}` : null,
+    letter: letter ? await letterOf(id, letter) : null,
     picture: `/api/claims/${id}/picture.png?v=${version}`,
     version,
   };

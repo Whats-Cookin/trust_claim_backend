@@ -5,6 +5,7 @@
 // To add a view: write its file, list it below, and send its route to this server in nginx.
 
 import { endorsement } from './endorsement';
+import { letter } from './letter';
 import { testimonial } from './testimonial';
 import { testimonialNonprofit } from './testimonialNonprofit';
 
@@ -35,6 +36,8 @@ export interface RequestView {
   claim: string;
   /** Can the person answering give stars? They don't have to; an answer that has them is a rating, saved as `rated`. */
   stars: boolean;
+  /** Its answers are letters: on a letterhead, or a PDF the person who asked put there, with a PDF to keep. */
+  letter?: boolean;
   /** Who asks: a person for themselves, or someone for an organization. */
   about: 'PERSON' | 'ORGANIZATION';
   look: Look;
@@ -52,15 +55,21 @@ export interface RequestView {
     /** When what they typed is not a link. */
     linkWrong: string;
     asked: string;
+    /** Under it in the preview of the link. */
+    effort: string;
     write: string;
     /** Subject line when it goes out from their own mail. */
     subject: string;
     /** The message that goes out with the link. The person can change it. */
     message: string;
+    /** The same, when a letter to sign goes with it. */
+    messageWithFile?: string;
     /** The message the signer sends back. */
     tell: string;
     one: string;
     many: string;
+    /** On the button that opens the ask page from someone else’s. */
+    yourself: string;
   };
   /** What a post or a message shows when it links to the ask page. */
   post: { title: string; description: string };
@@ -69,7 +78,7 @@ export interface RequestView {
 /** Claim type of an answer with stars. Without them it is the view's own. */
 export const RATED = 'rated';
 
-const views: RequestView[] = [endorsement, testimonial, testimonialNonprofit];
+const views: RequestView[] = [endorsement, testimonial, testimonialNonprofit, letter];
 
 export const viewRoutes = views.map((v) => v.route);
 

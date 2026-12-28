@@ -23,6 +23,7 @@ import * as credentialsApi from './api/credentials';
 import * as credentialAdminApi from './api/credentialAdmin';
 import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
+import * as lettersApi from './api/letters';
 import * as requestViewsApi from './api/requestViews';
 import { requestLimit } from './lib/requestLimits';
 import { viewNamed, viewRoutes } from './views';
@@ -270,6 +271,15 @@ for (const route of viewRoutes) {
 }
 app.get('/api/request-views/:route/:id?', viewDataLimit, failSafe(requestViewsApi.getPage));
 app.get('/api/testimonial-requests/:token/answers', answersLimit, failSafe(requestViewsApi.listAnswers));
+// A letter's file comes in only from the asker who holds the key, a few times an hour.
+const documentLimit = rateLimit({ name: 'letter-file', max: 20, windowMs: HOUR, key: (req) => req.params.token });
+const documentAddressLimit = rateLimit({ name: 'letter-file-address', max: 200, windowMs: HOUR });
+app.put('/api/testimonial-requests/:token/document', documentAddressLimit, documentLimit, failSafe(lettersApi.checkAsker), lettersApi.readFile, failSafe(lettersApi.putDocument));
+app.delete('/api/testimonial-requests/:token/document', documentLimit, failSafe(lettersApi.removeDocument));
+app.get('/api/testimonial-requests/:token/document.pdf', pictureLimit, failSafe(lettersApi.getDocument));
+app.get('/api/testimonial-requests/:token/document/:page.jpg', pictureLimit, failSafe(lettersApi.getDocument));
+app.get('/api/claims/:id/letter.pdf', pictureLimit, failSafe(lettersApi.getLetter));
+app.get('/api/claims/:id/letter/:page.jpg', pictureLimit, failSafe(lettersApi.getLetterPage));
 app.post('/api/testimonial-requests/:token/answers', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAnswer), claimsApi.createClaim);
 app.put('/api/testimonial-requests/:token', inviteWriteLimit, failSafe(requestViewsApi.changeRequest));
 app.post('/api/claims/:id/correction', optionalToken, answerLimit, failSafe(requestViewsApi.prepareCorrection), claimsApi.createClaim);

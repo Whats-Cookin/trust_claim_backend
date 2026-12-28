@@ -5,7 +5,7 @@
 // Only hashes are stored.
 
 import crypto from 'crypto';
-import type { Claim, TestimonialRequest } from '@prisma/client';
+import type { Claim, Prisma, TestimonialRequest } from '@prisma/client';
 import { trustScore } from './trustScore';
 import { getBaseUrl } from './validators';
 
@@ -39,6 +39,10 @@ export interface Answering {
   addsTo?: number;
   /** The signer's own answer as it was. This one is signed in its place and keeps its address. */
   corrects?: Pick<Claim, 'id' | 'issuerId' | 'proof'>;
+  /** The id taken for this answer, when something made before it needs its address. */
+  claimId?: number;
+  /** Files saved with the claim, whose hashes are signed with it. */
+  evidence?: Omit<Prisma.ImageCreateManyInput, 'claimId'>[];
   /** The claim links the answer's signer to the account they just signed in with. */
   sawSignIn?: boolean;
   /** This server says it itself: it sent the signer a code by email and saw it come back. */

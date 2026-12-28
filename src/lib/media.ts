@@ -34,9 +34,13 @@ const isReadableMediaUrl = (url: string): boolean =>
 export const isVideo = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'video';
 /** The signer's name in their own hand. Not a photo: a list of photos and videos leaves it out. */
 export const isDrawnName = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'drawn-name';
+/** A signed letter, as a PDF (lib/letter). */
+export const isLetter = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'letter';
+/** What a list of photos and videos shows. */
+export const isPhotoOrVideo = (image: Pick<Image, 'metadata'>): boolean => !isDrawnName(image) && !isLetter(image);
 
 /** sha2-256 multihash as LinkedClaims writes it (digestMultibase: zQm...). */
-const digestMultibase = (sha256Hex: string): string => 'z' + base58(Buffer.concat([Buffer.from([0x12, 0x20]), Buffer.from(sha256Hex, 'hex')]));
+export const digestMultibase = (sha256Hex: string): string => 'z' + base58(Buffer.concat([Buffer.from([0x12, 0x20]), Buffer.from(sha256Hex, 'hex')]));
 
 /** Digest of an uploaded file, as the upload measured it. */
 async function fileDigest(url: string): Promise<string | null> {

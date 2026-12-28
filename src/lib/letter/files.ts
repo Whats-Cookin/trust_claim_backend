@@ -19,7 +19,7 @@ export class FileProblem extends Error {}
 
 /** What a person uploaded: a PDF to sign as it is, or words to start the letter from. */
 export type Upload =
-  | { kind: 'pdf'; pages: { width: number; height: number }[]; signedInside: boolean }
+  | { kind: 'pdf'; signedInside: boolean }
   | { kind: 'text'; text: string };
 
 /** What goes on the letterhead and around the words. The same fields are kept beside the PDF. */
@@ -84,14 +84,11 @@ async function wordText(file: Buffer): Promise<string> {
 /** What is in an uploaded file. Throws a FileProblem when it can't be used. */
 export async function readUpload(file: Buffer, maxText: number): Promise<Upload> {
   if (isPdf(file)) {
-    const pages = await withPdf(file, (doc) => [...doc.pages()].map((page) => {
-      const { originalWidth: width, originalHeight: height } = page.getOriginalSize();
-      return { width, height };
-    }));
+    await withPdf(file, () => undefined);
     const kept = signedInside(file);
     // The signature is added with this library, so it has to be able to open the file too.
     if (!kept) await openToSign(file);
-    return { kind: 'pdf', pages, signedInside: kept };
+    return { kind: 'pdf', signedInside: kept };
   }
   let text: string;
   if (isZip(file)) {
@@ -121,20 +118,21 @@ async function withPdf<T>(file: Buffer, work: (doc: Doc) => T | Promise<T>): Pro
 }
 
 /** Every page as a picture. */
-export async function pagePictures(pdf: Buffer): Promise<{ data: Buffer; width: number; height: number }[]> {
+export async function pagePictures(pdf: Buffer): Promise<{ data: Buffer; width: number; height: number; text: string }[]> {
   return withPdf(pdf, async (doc) => {
     const pictures = [];
     for (const page of doc.pages()) {
       const { originalWidth, originalHeight } = page.getOriginalSize();
       // A very tall page is drawn no larger than two ordinary ones.
       const scale = Math.min(PAGE_PIXELS / originalWidth, (PAGE_PIXELS * 2.6) / originalHeight);
+      const text = tidy(page.getText()); // drawing a page closes it
       const { data } = await page.render({
         scale,
         renderFormFields: true,
         render: ({ data: raw, width, height }) => sharp(raw, { raw: { width, height, channels: 4 } }).flatten({ background: '#fff' }).jpeg({ quality: 84, mozjpeg: true }).toBuffer(),
       });
       const { width = 0, height = 0 } = await sharp(data).metadata();
-      pictures.push({ data: Buffer.from(data), width, height });
+      pictures.push({ data: Buffer.from(data), width, height, text });
     }
     return pictures;
   });

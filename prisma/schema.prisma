@@ -408,6 +408,8 @@ model TestimonialRequest {
   view           String?
   // The key that brings the person who asked back to their answers, hashed.
   ownerKeyHash   String?   @map("owner_key_hash")
+  // A file they put with it: a PDF of a letter to sign, or a draft of it.
+  documentUrl    String?   @map("document_url")
   answers        RequestAnswer[]
 
   @@index([createdById])
