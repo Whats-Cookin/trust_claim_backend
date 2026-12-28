@@ -38,6 +38,8 @@ export interface RequestView {
   stars: boolean;
   /** Its answers are letters: on a letterhead, or a PDF the person who asked put there, with a PDF to keep. */
   letter?: boolean;
+  /** Routes of views a person may take for this one. Its ask page shows them what they asked for there. */
+  kin?: string[];
   /** Who asks: a person for themselves, or someone for an organization. */
   about: 'PERSON' | 'ORGANIZATION';
   look: Look;

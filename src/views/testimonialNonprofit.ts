@@ -8,6 +8,7 @@ export const testimonialNonprofit: RequestView = {
   ...testimonial,
   route: 'testimonial-nonprofit',
   stars: false,
+  kin: ['testimonial'],
   look: { paper: '#f8faf5', panel: '#e8f1dc', mark: '#568203', tile: '#e8f1dc' },
   example: exampleId
     ? { claimId: exampleId, quote: { from: 'Thanks to', to: 'at no cost.' } }
