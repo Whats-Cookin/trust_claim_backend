@@ -295,6 +295,12 @@ LETTER_EXAMPLE_CLAIM=''
 TESTIMONIAL_EXAMPLE_CLAIM=''
 TESTIMONIAL_NONPROFIT_EXAMPLE_CLAIM=''
 
+# Trust score needed to post (default 20). Accounts from id LT_TRUST_NEW_FROM on need LT_TRUST_WRITE_MIN_NEW
+# (default 25): more than a verified email. Unset: one limit for everyone.
+LT_TRUST_WRITE_MIN='20'
+LT_TRUST_NEW_FROM=''
+LT_TRUST_WRITE_MIN_NEW='25'
+
 # Accounts that may not sign in or post, by id: '283,290'
 LT_BLOCKED_USERS=''
 
