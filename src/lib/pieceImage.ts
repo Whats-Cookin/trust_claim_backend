@@ -79,7 +79,7 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
   const small = [...(piece.link ? [cut(shortLink(piece.link), 60)] : []), ...proofLines(piece), piece.when];
   const who = [
     ...(hand ? [hand] : []),
-    await text(`${ink(piece.name, INK, true)}${ink(` on ${piece.on.name}`, GRAY)}`, 'ui', 17 * s, room),
+    await text(`${ink(piece.name || piece.on.name, INK, true)}${piece.name && piece.name !== piece.on.name ? ink(` on ${piece.on.name}`, GRAY) : ''}`, 'ui', 17 * s, room),
     ...(await Promise.all(small.map((line) => text(ink(line, GRAY), 'ui', 14 * s, room)))),
   ];
 
@@ -181,6 +181,17 @@ export async function piecePicture(piece: Piece, look = PLAIN): Promise<Buffer> 
 }
 
 const POST = { width: 1200, height: 630 };
+/** The card no taller than this: the same words, set smaller until they fit. */
+async function cardWithin(tallest: number, piece: Piece, width: number, s: number, maxWords: number): Promise<Block> {
+  let face = await card(piece, width, s, maxWords);
+  for (const smaller of [0.88, 0.77, 0.67, 0.58]) {
+    if (face.height <= tallest) return face;
+    face = await card(piece, width, s * smaller, maxWords);
+  }
+  if (face.height <= tallest) return face;
+  const { data, info } = await sharp(face.data).resize({ height: tallest }).png().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
 const asPost = (layers: OverlayOptions[], background: string) =>
   sharp({ create: { ...POST, channels: 3, background } }).composite(layers).jpeg({ quality: 86 }).toBuffer();
 
@@ -191,8 +202,8 @@ export async function piecePost(piece: Piece, look: Look): Promise<Buffer> {
   if (page) return letterPost(page, `Recommendation letter for ${piece.on.name}`, [piece.name, piece.when], look);
   const still = await stillOf(piece);
   const cardWidth = still ? 610 : 960;
-  const face = await card(piece, cardWidth, still ? 1.35 : 1.75, still ? 190 : 230);
-  const left = still ? W - cardWidth - 40 : (W - cardWidth) / 2;
+  const face = await cardWithin(H - 40, piece, cardWidth, still ? 1.35 : 1.75, still ? 190 : 230);
+  const left = still ? W - face.width - 40 : Math.round((W - face.width) / 2);
   const top = Math.max(20, Math.round((H - face.height) / 2));
   const layers: OverlayOptions[] = [];
   if (still) {

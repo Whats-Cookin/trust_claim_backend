@@ -25,6 +25,7 @@ import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
 import * as lettersApi from './api/letters';
 import * as requestViewsApi from './api/requestViews';
+import * as claimPagesApi from './api/claimPages';
 import { requestLimit } from './lib/requestLimits';
 import { viewNamed, viewRoutes } from './views';
 import { rateLimit, clientIp } from './lib/rateLimit';
@@ -270,6 +271,12 @@ for (const route of viewRoutes) {
   app.get(`/${route}/:id/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
   app.get(`/${route}/:id?`, viewPageLimit, failSafe(requestViewsApi.renderPage(view)));
 }
+// The app's pages about a claim, with their own title, description and picture (nginx sends them here).
+const claimPageLimit = rateLimit({ name: 'claim-page', max: 1500, windowMs: 10 * 60 * 1000, html: true });
+app.get(['/claims/:id', '/report/:id', '/explore/:id', '/certificate/:id', '/present/:id', '/e/:id', '/endorse-request/:id'], claimPageLimit, failSafe(claimPagesApi.renderClaimPage));
+app.get('/feed', claimPageLimit, failSafe(claimPagesApi.renderFeed));
+app.get('/wall', claimPageLimit, failSafe(claimPagesApi.renderWall));
+app.get('/sitemap.xml', viewPageLimit, failSafe(claimPagesApi.getSitemap));
 app.get('/api/request-views/:route/:id?', viewDataLimit, failSafe(requestViewsApi.getPage));
 app.get('/api/testimonial-requests/:token/answers', answersLimit, failSafe(requestViewsApi.listAnswers));
 const vouchLimit = rateLimit({ name: 'vouch', max: 20, windowMs: HOUR });
@@ -355,7 +362,8 @@ app.post('/api/video/upload', optionalToken, linkedVideoLimit, videoApi.videoUpl
 app.get('/api/badge-image/:claimId', badgeApi.getBadgeImage);
 
 // Social sharing endpoints (public, no auth)
-app.get('/api/og-image/:claimId', shareApi.getOgImage);
+app.get('/api/og-image/:claimId', pictureLimit, failSafe(claimPagesApi.getClaimPost));
+app.get('/api/page-title/:id', viewDataLimit, failSafe(claimPagesApi.getPageTitle));
 app.get('/api/share/:claimId', shareApi.getSharePage);
 
 // ATProto indexer endpoints

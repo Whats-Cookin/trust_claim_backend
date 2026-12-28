@@ -178,7 +178,7 @@ export function renderPage(view: RequestView) {
 /** Pictures are drawn once for each version and kept while the server runs. */
 const drawn = new Map<string, Promise<Buffer>>();
 const MAX_DRAWN = 200;
-function once(key: string, draw: () => Promise<Buffer>): Promise<Buffer> {
+export function once(key: string, draw: () => Promise<Buffer>): Promise<Buffer> {
   const known = drawn.get(key);
   if (known) return known;
   const work = draw();
