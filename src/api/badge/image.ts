@@ -1,12 +1,9 @@
 import { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import sharp from 'sharp';
 import { prisma } from '../../lib/prisma';
-
-const execFileAsync = promisify(execFile);
+import { grabFrame } from '../../lib/media';
 
 const CACHE_DIR = path.join(process.cwd(), 'badge-cache');
 const BASE_URL = process.env.BACKEND_BASE_URL || 'https://live.linkedtrust.us';
@@ -62,34 +59,6 @@ async function fetchImageBuffer(url: string): Promise<Buffer | null> {
   }
 }
 
-/** Extract first frame from a video URL using ffmpeg */
-async function extractVideoFrame(videoUrl: string): Promise<Buffer | null> {
-  try {
-    // Only our own storage, only over https, and never for long: ffmpeg would
-    // otherwise follow any URL or protocol a claim names.
-    const cdn = (process.env.LT_STORAGE_CDN_URL || '').replace(/\/+$/, '');
-    if (!cdn || !videoUrl.startsWith(cdn + '/')) return null;
-    const fullUrl = videoUrl;
-    const tmpOut = path.join(CACHE_DIR, `frame_${Date.now()}.png`);
-    await execFileAsync('ffmpeg', [
-      '-protocol_whitelist', 'https,tls,tcp',
-      '-rw_timeout', '15000000',
-      '-i', fullUrl,
-      '-ss', '00:00:01',
-      '-vframes', '1',
-      '-f', 'image2',
-      tmpOut,
-      '-y'
-    ], { timeout: 30000 });
-    const buf = fs.readFileSync(tmpOut);
-    fs.unlinkSync(tmpOut);
-    return buf;
-  } catch (err) {
-    console.error('ffmpeg frame extraction failed:', err);
-    return null;
-  }
-}
-
 /** Build the SVG card and composite with optional media thumbnail */
 async function generateBadgePng(claim: any, images: any[]): Promise<Buffer> {
   const W = 600;
@@ -110,7 +79,7 @@ async function generateBadgePng(claim: any, images: any[]): Promise<Buffer> {
 
   let mediaBuffer: Buffer | null = null;
   if (videoEntry) {
-    mediaBuffer = await extractVideoFrame(videoEntry.url);
+    mediaBuffer = await grabFrame(videoEntry.url);
   } else if (imageEntry) {
     mediaBuffer = await fetchImageBuffer(imageEntry.url);
   }

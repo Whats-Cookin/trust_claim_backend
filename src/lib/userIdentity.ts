@@ -20,7 +20,7 @@ export const custodialDidFor = (userId: number) => `did:web:${host()}:u:${userId
 
 // ── base58btc multibase for an ed25519 Multikey ──────────────────────────────
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function base58(bytes: Uint8Array): string {
+export function base58(bytes: Uint8Array): string {
   let n = BigInt('0x' + (Buffer.from(bytes).toString('hex') || '0'));
   let out = '';
   while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }

@@ -10,6 +10,8 @@ import { verifiedClientSigner } from '../lib/clientProof';
 import { trustScore, isCredibilityClaim, userIdFromIssuer } from '../lib/trustScore';
 import { hashInviteToken } from './testimonialRequests';
 import { heldClaimIds } from '../lib/claimHolds';
+import { attachVideo, isOwnMediaUrl } from '../lib/media';
+import { Answering, claimUri, holdForAnswer, KEY_HEADER, keyHash, signerUri } from '../lib/requests';
 import { isValidUri, userIdToUri } from '../lib/validators';
 import { findLinkedSubjects } from './identity';
 import { getVerifiedClient, getVerifiedClientIssuer } from '../lib/clientAuth';
@@ -48,15 +50,6 @@ const IMAGE_EXT: Record<string, string> = {
   'image/webp': 'webp', 'image/avif': 'avif'
 };
 // SVG and anything else that a browser can run as a page is not an image here.
-
-// A video URL is accepted only if it points at our own storage: /api/video/upload
-// returns exactly such a URL. Anything else would make the badge renderer fetch
-// arbitrary hosts, and /api/images/:id redirect to them.
-function isOwnMediaUrl(url: string): boolean {
-  const cdn = (process.env.LT_STORAGE_CDN_URL || '').replace(/\/+$/, '');
-  return !!cdn && url.startsWith(cdn + '/') && !/[\s\\]/.test(url);
-}
-
 
 /**
  * Format an image/video record for API response.
@@ -484,7 +477,7 @@ function validateRequestBody(body: any): { isValid: boolean; errors: string[]; v
 
 // Credentials must not reach the log file. A client's secret arrives on every
 // server-to-server claim post, and the log is world-readable and unrotated.
-const SECRET_HEADERS = ['x-lt-client-secret', 'x-lt-internal-key', 'authorization', 'cookie', 'x-api-key'];
+const SECRET_HEADERS = ['x-lt-client-secret', 'x-lt-internal-key', 'authorization', 'cookie', 'x-api-key', KEY_HEADER];
 function redactSecrets(headers: Record<string, any>): Record<string, any> {
   const out: Record<string, any> = { ...headers };
   for (const h of SECRET_HEADERS) {
@@ -689,15 +682,22 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       ? (LOGIN_VIAS.includes(req.user?.via as WitnessVia) ? (req.user!.via as WitnessVia) : 'none')
       : attributionClientIssuer ? 'client-key' : 'none';
 
+    // An answer on a request link whose signer gave no identity is said by "the signer of
+    // this claim": an address of ours that names nobody. It is part of what gets signed,
+    // so the claim's id is taken first.
+    const answering = req.answering;
+    const answerId = answering && !answering.addsTo ? await nextClaimId() : null;
+    const anonymousSigner = answerId && !signedInId ? signerUri(answerId) : null;
+
     // Prepare claim data
     const claimData = {
       subject,
       claim,
       object: object || null,
-      sourceURI: sourceURI || userIdUri || null,
+      sourceURI: sourceURI || userIdUri || anonymousSigner,
       // VERIFIED_LOGIN means the server saw a sign-in prove the account; a caller
       // can't assert that about itself, so here it is recorded as first-hand.
-      howKnown: howKnown === 'VERIFIED_LOGIN' ? 'FIRST_HAND' : (howKnown || 'FIRST_HAND'),
+      howKnown: answering?.sawSignIn ? 'VERIFIED_LOGIN' : howKnown === 'VERIFIED_LOGIN' ? 'FIRST_HAND' : (howKnown || 'FIRST_HAND'),
       confidence: confidence !== undefined ? Number(confidence) : 1.0,
       statement: statement || null,
       // A name typed by someone with no account. It says who is speaking; it
@@ -754,10 +754,14 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     //    listings until the partner (or a trusted person) validates it.
     //  - anonymous: only a reply to an invite or to a trusted person's request.
     let holdReason: string | null = null;
+    let signerIsTrusted = false;
     if (signedInId) {
       const trust = await trustScore(signedInId);
       const aliases = await userIssuerAliases(signedInId);
-      if (!trust.canWrite && !isCredibilityClaim(claim, subject, object, aliases) && !(await anonymousAnswerAllowed(req.body, subject))) {
+      signerIsTrusted = trust.canWrite;
+      const answer = trust.canWrite ? null : answering ?? (await answerAllowed(req.body, subject));
+      if (answer) holdReason = answer.hold;
+      if (!trust.canWrite && !isCredibilityClaim(claim, subject, object, aliases) && !answer) {
         return res.status(403).json({
           success: false,
           code: 'TRUST_TOO_LOW',
@@ -771,7 +775,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     } else if (attributionClientIssuer) {
       if (claim !== 'VALIDATES') holdReason = 'partner-unvalidated';
     } else {
-      const answer = await anonymousAnswerAllowed(req.body, subject);
+      const answer = answering ?? (await answerAllowed(req.body, subject));
       if (!answer) {
         return res.status(403).json({
           success: false,
@@ -780,7 +784,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           message: 'Sign in to post this.',
         });
       }
-      if (keptClientProof) holdReason = 'wallet-signed-anonymous';
+      holdReason = answer.hold ?? (keptClientProof ? 'wallet-signed-anonymous' : null);
     }
 
     let replacedClaimId: number | null = null;
@@ -885,11 +889,15 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           {
             actor: userDid || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
             via: keptClientProof ? 'ethereum-signature' : via,
+            ...(answering?.addsTo && { signerOf: claimUri(answering.addsTo) }),
+            ...(answering && claimData.author && { typedName: claimData.author }),
           },
           signedInId ?? undefined
         );
       } catch (error) {
         console.error("Warning: Failed to sign claim:", error);
+        // The page tells the person it is signed, so an unsigned one is not saved.
+        if (answering) return res.status(500).json({ success: false, error: 'Could not sign this. Nothing was saved, please try again.' });
       }
     }
 
@@ -909,7 +917,18 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
           console.log(`Deleted claim ${replaceTarget.id} (media preserved, never deleted)`);
         }
 
-        const created = await tx.claim.create({ data: { ...claimData, proof } });
+        const created = await tx.claim.create({ data: { ...claimData, proof, ...(answerId && { id: answerId }) } });
+        if (holdReason) {
+          await tx.$executeRaw`
+            INSERT INTO claim_holds (claim_id, reason, client_id) VALUES (${created.id}, ${holdReason}, ${verifiedClient?.clientId ?? null})
+            ON CONFLICT (claim_id) DO NOTHING
+          `;
+        }
+        if (answering) {
+          await tx.requestAnswer.create({
+            data: { claimId: created.id, requestId: answering.requestId, addsTo: answering.addsTo, signerKeyHash: answering.signerKeyHash }
+          });
+        }
 
         if (carryMediaFromClaimId) {
           // The old claim's media rows move to the new claim, kind by kind: a
@@ -942,6 +961,11 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // Inside the transaction this also rolls back the replace-delete, so the old
       // claim is preserved when the new one collides with a different claim.
       if (e?.code === 'P2002') {
+        // The same answer sent twice at once: the other one was saved.
+        const saved = answerId
+          ? await prisma.requestAnswer.findFirst({ where: { signerKeyHash: answering!.signerKeyHash, addsTo: null } })
+          : null;
+        if (saved) return res.status(200).json({ success: true, claim: { id: saved.claimId } });
         const dup = await prisma.claim.findFirst({
           where: {
             subject: claimData.subject,
@@ -1098,28 +1122,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     } else if (videoUrl && typeof videoUrl === 'string' && videoUrl.trim().length > 0) {
       console.log('Processing video URL:', videoUrl);
       try {
-        // Generate a simple signature for the video URL
-        const videoSignature = crypto
-          .createHash('sha256')
-          .update(videoUrl)
-          .digest('base64');
-
-        // Save video as an Image record with type: 'video' in metadata
-        const videoRecord = await prisma.image.create({
-          data: {
-            claimId: newClaim.id,
-            url: videoUrl, // Store the external video URL directly
-            digestMultibase: `f${videoSignature}`,
-            metadata: {
-              type: 'video',
-              contentType: 'video/webm',
-              filename: `video_${newClaim.id}.webm`
-            },
-            effectiveDate: new Date(),
-            owner: userIdUri || '',
-            signature: videoSignature
-          }
-        });
+        const videoRecord = await attachVideo(newClaim.id, videoUrl.trim(), userIdUri || '');
 
         imageRecords.push(videoRecord);
         console.log('Video record created with ID:', videoRecord.id);
@@ -1138,25 +1141,28 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // Detect entities in the background
     // "name" in a claim body is who signed it, not what it is about. A client
     // that genuinely knows the subject's name sends subjectName.
-    await EntityDetector.processClaimEntities(newClaim, {
-      sourceName: name,
-      subjectName: subjectName ?? null,
-    });
+    // A held answer names nothing yet: anyone can type any name beside any link.
+    const heldAnswer = !!answering && !!holdReason;
+    if (!heldAnswer) {
+      await EntityDetector.processClaimEntities(newClaim, {
+        sourceName: name,
+        subjectName: subjectName ?? null,
+      });
+    }
 
 // Still fine to run the heavy pipeline in background
-     if (holdReason) {
-       await prisma.$executeRaw`
-         INSERT INTO claim_holds (claim_id, reason, client_id) VALUES (${newClaim.id}, ${holdReason}, ${verifiedClient?.clientId ?? null})
-         ON CONFLICT (claim_id) DO NOTHING
-       `;
-     } else {
+     if (!holdReason) {
        PipelineTrigger.processClaim(newClaim.id, subjectEntityType).catch(console.error);
      }
      // A validation by the partner that sent a held claim, or by a trusted person, releases it.
      if (claim === 'VALIDATES') {
        await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, !!signedInId).catch(console.error);
      }
-     AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
+     // The signer of a held answer signed in, and has trust: they stand behind their own words.
+     if (answering?.addsTo && answering.sawSignIn && signerIsTrusted) {
+       await releaseAnswer(answering.addsTo).catch(console.error);
+     }
+     if (!heldAnswer) AtprotoPublisher.publishClaim(newClaim, req.user?.did).catch(console.error);
     // Include image records in response
     const response: any = {
       success: true,
@@ -1238,7 +1244,13 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
       verifiedClientIssuer
     ].filter((v): v is string => Boolean(v));
 
-    if (!claim.issuerId || !verifiedIssuers.includes(claim.issuerId)) {
+    // An answer sent without an account belongs to whoever holds its key.
+    const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
+    const ownAnswer = signerKeyHash
+      ? await prisma.requestAnswer.findFirst({ where: { claimId: id, addsTo: null, signerKeyHash } })
+      : null;
+
+    if (!ownAnswer && (!claim.issuerId || !verifiedIssuers.includes(claim.issuerId))) {
       return res.status(403).json({
         success: false,
         error: 'Not authorized to delete this claim',
@@ -1250,6 +1262,7 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
     // Edges reference the claim (FK); delete them, then the claim. Media is left in place.
     const deletedEdges = await prisma.edge.deleteMany({ where: { claimId: id } });
     await prisma.claim.delete({ where: { id } });
+    await deleteAnswerParts(id);
     console.log(`Plain-deleted claim ${id} (${deletedEdges.count} edges; media preserved, never deleted)`);
 
     return res.json({
@@ -1536,7 +1549,7 @@ export async function getClaimsBySubject(req: Request, res: Response) {
     // Get total count for all subjects
     console.log('Getting total count...');
     const total = await prisma.claim.count({
-      where: { subject: { in: subjectsToQuery } }
+      where: { id: { notIn: await heldClaimIds() }, subject: { in: subjectsToQuery } }
     });
 
     const response = {
@@ -1594,21 +1607,43 @@ export async function getClaimsBySubject(req: Request, res: Response) {
 }
 
 
-// An anonymous claim is allowed only as an answer someone trusted asked for:
-//  - a testimonial invite (its token, for the invite's own subject), or
+/** Claim ids come from the table's own sequence. */
+async function nextClaimId(): Promise<number> {
+  const [row] = await prisma.$queryRaw<{ id: bigint }[]>`SELECT nextval(pg_get_serial_sequence('"Claim"', 'id')) AS id`;
+  return Number(row.id);
+}
+
+// When a deleted claim was an answer, what its signer added goes with it.
+async function deleteAnswerParts(answerId: number): Promise<void> {
+  const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] } });
+  if (!parts.length) return;
+  const ids = parts.map((p) => p.claimId);
+  await prisma.$transaction([
+    prisma.edge.deleteMany({ where: { claimId: { in: ids } } }),
+    prisma.claim.deleteMany({ where: { id: { in: ids } } }),
+    prisma.requestAnswer.deleteMany({ where: { claimId: { in: ids } } }),
+    prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ANY(${ids})`,
+  ]);
+}
+
+// An anonymous claim is allowed only as an answer someone asked for:
+//  - a request link (its token, for the request's own subject). An answer to an
+//    asker without trust is held out of public listings. Or
 //  - a reply about a claim whose issuer is trusted enough to post (the
 //    /endorse/:claimId request pages).
-async function anonymousAnswerAllowed(body: any, subject: string): Promise<boolean> {
+async function answerAllowed(body: any, subject: string): Promise<Pick<Answering, 'hold'> | null> {
   const token = typeof body?.inviteToken === 'string' ? body.inviteToken.trim() : '';
   if (token) {
     const invite = await prisma.testimonialRequest.findUnique({ where: { tokenHash: hashInviteToken(token) } });
-    if (invite && invite.subjectUri === subject && (!invite.expiresAt || invite.expiresAt > new Date())) return true;
+    if (invite && invite.subjectUri === subject && (!invite.expiresAt || invite.expiresAt > new Date())) {
+      return { hold: await holdForAnswer(invite) };
+    }
   }
   const m = /\/claims\/(\d+)\/?$/.exec(subject || '');
   if (m) {
     const target = await prisma.claim.findUnique({ where: { id: Number(m[1]) }, select: { issuerId: true } });
     const owner = await userIdFromIssuer(target?.issuerId ?? null);
-    if (owner && (await trustScore(owner)).canWrite) return true;
+    if (owner && (await trustScore(owner)).canWrite) return { hold: null };
   }
   // An open endorsement link (/e/<id>): the answer is about the request's subject,
   // and the request was posted by someone trusted.
@@ -1617,10 +1652,10 @@ async function anonymousAnswerAllowed(body: any, subject: string): Promise<boole
     const ask = await prisma.claim.findUnique({ where: { id: askedIn }, select: { subject: true, issuerId: true } });
     if (ask && ask.subject === subject) {
       const owner = await userIdFromIssuer(ask.issuerId);
-      if (owner && (await trustScore(owner)).canWrite) return true;
+      if (owner && (await trustScore(owner)).canWrite) return { hold: null };
     }
   }
-  return false;
+  return null;
 }
 
 async function releaseHeldClaim(subject: string, clientId: string | null, byTrustedUser: boolean): Promise<void> {
@@ -1631,4 +1666,17 @@ async function releaseHeldClaim(subject: string, clientId: string | null, byTrus
     ? await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${id}`
     : await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${id} AND client_id = ${clientId}`;
   if (released) PipelineTrigger.processClaim(id).catch(console.error);
+}
+
+/** A held answer whose signer now has trust: it and what they added become ordinary claims. */
+async function releaseAnswer(answerId: number): Promise<void> {
+  const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: answerId }, { addsTo: answerId }] }, orderBy: { claimId: 'asc' } });
+  for (const { claimId } of parts) {
+    const released = await prisma.$executeRaw`DELETE FROM claim_holds WHERE claim_id = ${claimId}`;
+    const claim = released ? await prisma.claim.findUnique({ where: { id: claimId } }) : null;
+    if (!claim) continue;
+    await EntityDetector.processClaimEntities(claim, { sourceName: claim.author });
+    PipelineTrigger.processClaim(claimId).catch(console.error);
+    AtprotoPublisher.publishClaim(claim).catch(console.error);
+  }
 }

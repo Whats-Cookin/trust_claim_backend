@@ -21,6 +21,8 @@ export interface Witness {
   actor: string;       // the DID, client, or "anonymous" that made the claim
   via: WitnessVia;     // how the actor proved who they are
   onBehalfOf?: string; // a client key acting for someone it names
+  signerOf?: string;   // a claim whose signer's key the actor held when making this one
+  typedName?: string;  // the name the actor typed; nobody checked it
   at: string;
 }
 

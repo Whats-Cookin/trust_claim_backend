@@ -5,6 +5,8 @@ import path from 'path';
 import sharp from 'sharp';
 import { prisma } from '../lib/prisma';
 import { getVerifiedClient } from '../lib/clientAuth';
+import { hashKey, makeKey, typedName, webLink } from '../lib/requests';
+import { viewNamed } from '../views';
 
 // Unambiguous alphabet: no 0/O/1/l/I, so a token survives being read aloud or
 // retyped from a screenshot.
@@ -60,9 +62,13 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
     // A partner site (act, workers.vc) creates invites from its own page with
     // its client key, so the volunteer never leaves that page to sign in here.
     const client = userId ? null : await getVerifiedClient(req);
-    if (userId === null && !client) {
+    // A view's request needs no account: what comes back on it is held out of public
+    // listings until someone with trust stands behind it (lib/requests holdForAnswer).
+    const view = viewNamed(req.body?.view);
+    if (userId === null && !client && !view) {
       return res.status(401).json({ error: 'Sign in, or send client credentials' });
     }
+    if (view) return await createViewRequest(view.route, userId, client?.issuerUri ?? null, req, res);
 
     const {
       subjectUri,
@@ -111,6 +117,40 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
     console.error('Error creating testimonial request:', error);
     res.status(500).json({ error: 'Failed to create request' });
   }
+}
+
+// A view's request: a name and one link. The reply carries the link to send and the key
+// that brings the person back to their answers; only their hashes are kept.
+async function createViewRequest(route: string, userId: number | null, clientUri: string | null, req: Request, res: Response): Promise<any> {
+  const name = typedName(req.body?.name);
+  if (!name) return res.status(400).json({ field: 'name', error: 'Enter a name' });
+  const link = webLink(req.body?.link);
+  if (!link) return res.status(400).json({ field: 'link', error: 'Enter a link, like linkedin.com/in/you' });
+
+  const key = makeKey();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const token = makeToken();
+    if (/^\d+$/.test(token)) continue; // all digits is a finished piece's address
+    try {
+      await prisma.testimonialRequest.create({
+        data: {
+          tokenHash: hashToken(token),
+          view: route,
+          ownerKeyHash: hashKey(key),
+          subjectUri: link,
+          subjectName: name,
+          requesterName: name,
+          requesterUri: clientUri,
+          createdById: userId,
+          expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000)
+        }
+      });
+      return res.json({ token, key, name, link, url: `${SITE}/${route}/${token}` });
+    } catch (e: any) {
+      if (e?.code !== 'P2002') throw e;
+    }
+  }
+  return res.status(500).json({ error: 'Could not make a link, please try again' });
 }
 
 // GET /api/testimonial-requests/:token — public, non-consuming.
@@ -275,7 +315,7 @@ function shellPath(): string | null {
   return null;
 }
 
-function spaShell(): string | null {
+export function spaShell(): string | null {
   const file = shellPath();
   if (!file) return null;
   try {

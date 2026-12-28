@@ -7,7 +7,7 @@ import { AuthRequest } from '../../lib/auth';
 // Lazy-initialized S3 client (env vars may not be loaded at import time)
 let s3: AWS.S3 | null = null;
 
-function getS3Client(): AWS.S3 {
+export function getS3Client(): AWS.S3 {
   if (!s3) {
     // Explicitly create credentials to prevent AWS SDK from using
     // AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY from environment
@@ -27,11 +27,11 @@ function getS3Client(): AWS.S3 {
   return s3;
 }
 
-function getBucketName(): string {
+export function getBucketName(): string {
   return process.env.LT_STORAGE_BUCKET || 'linkedtrust-dev';
 }
 
-function getCdnUrl(): string {
+export function getCdnUrl(): string {
   const bucket = getBucketName();
   return process.env.LT_STORAGE_CDN_URL || `https://${bucket}.sfo3.cdn.digitaloceanspaces.com`;
 }
@@ -86,7 +86,8 @@ export async function uploadVideo(req: AuthRequest, res: Response): Promise<Resp
 
     // Safari records mp4, everything else webm; name the file what it is so a
     // player that goes by extension still gets it right.
-    const ext = (req.file.mimetype || '').includes('mp4') ? 'mp4' : 'webm';
+    const type = req.file.mimetype || '';
+    const ext = type.includes('mp4') ? 'mp4' : type.includes('quicktime') ? 'mov' : 'webm';
 
     // Create a key that includes user ID for organization
     const key = `videos/${userId}/${timestamp}_${videoId}.${ext}`;
@@ -100,6 +101,8 @@ export async function uploadVideo(req: AuthRequest, res: Response): Promise<Resp
       Body: req.file.buffer,
       ContentType: req.file.mimetype || 'video/webm',
       ACL: 'public-read',
+      // Hash of the file, for the digest of the evidence it becomes on a claim.
+      Metadata: { sha256: crypto.createHash('sha256').update(req.file.buffer).digest('hex') },
     }).promise();
 
     const videoUrl = `${getCdnUrl()}/${key}`;

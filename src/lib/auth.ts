@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { requireSecret } from './secrets';
+import type { Answering } from './requests';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -9,6 +10,8 @@ export interface AuthRequest extends Request {
     did?: string;  // DID for wallet-authenticated users
     via?: string;  // How they proved who they are at sign-in (see LoginVia)
   };
+  /** Set by our own route handlers when the claim answers a request link. */
+  answering?: Answering;
 }
 
 // Simple JWT verification middleware

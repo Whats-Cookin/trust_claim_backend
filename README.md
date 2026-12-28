@@ -65,6 +65,25 @@ npm i
 npm run build    # pm2 watches for changes
 ```
 
+## Request views
+
+A person asks with a link, someone answers, both keep the finished piece, and nobody needs an account.
+Each view is one definition in `src/views`: its route, its words, the claim type it saves, stars or not, its example.
+
+| Address | Page |
+|---|---|
+| `/endorsement` | ask |
+| `/endorsement/<token>` | the link that gets sent; the person who asked sees their answers here |
+| `/endorsement/<claim id>` | the finished piece |
+
+This server renders these pages, so a link shows its own title and picture. nginx sends each view's route here:
+
+```nginx
+location ~ ^/(endorsement)(/|$) { proxy_pass http://127.0.0.1:<PORT>; ... }
+```
+
+Pictures need `ffmpeg`, and system fonts for scripts other than Latin (`fonts-noto-core`, `fonts-noto-cjk`).
+
 ## Run the application locally
 
 Running the application in docker is only important if you don't want to set up postgresql server in your pc. If you choose to not use docker in development, then set the postgresql db url and env variables in `.env` file. Check [Env variables](#env-variables). section.
@@ -245,6 +264,11 @@ LT_STORAGE_SECRET='...'
 LT_STORAGE_BUCKET='linkedtrust-dev'
 LT_STORAGE_REGION='sfo3'
 LT_STORAGE_CDN_URL='https://linkedtrust-dev.sfo3.cdn.digitaloceanspaces.com'
+# Storage to read video stills from but never write to, comma separated (a copy of the data keeps its old addresses)
+LT_MEDIA_READ_URLS=''
+
+# Request views (src/views): the saved claim shown as the example on /endorsement. Unset: no example.
+ENDORSEMENT_EXAMPLE_CLAIM=''
 
 DATA_PIPELINE_MS='http://trust-claim-data-pipeline:5000'
 ```

@@ -404,10 +404,30 @@ model TestimonialRequest {
   respondedAt    DateTime? @map("responded_at")
   expiresAt      DateTime? @map("expires_at")
   createdAt      DateTime  @default(now()) @map("created_at")
+  // Which view (src/views) the link opens. Null: the older links at /t/.
+  view           String?
+  // The key that brings the person who asked back to their answers, hashed.
+  ownerKeyHash   String?   @map("owner_key_hash")
+  answers        RequestAnswer[]
 
   @@index([createdById])
   @@index([claimId])
   @@map("testimonial_requests")
+}
+
+// A claim that came back on a request link, or one its signer added to it later.
+// A partial unique index allows one answer per signer key (see the migration).
+model RequestAnswer {
+  claimId       Int      @id @map("claim_id")
+  requestId     Int      @map("request_id")
+  request       TestimonialRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  addsTo        Int?     @map("adds_to")
+  signerKeyHash String   @map("signer_key_hash")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([requestId])
+  @@index([addsTo])
+  @@map("request_answers")
 }
 
 // An email address a sign-in provider (or a confirmation link) proved belongs to
