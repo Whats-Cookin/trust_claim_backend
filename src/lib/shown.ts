@@ -4,8 +4,9 @@
 //  - A claim that is not PUBLIC is not there: no row of it, no file, no edge, no count.
 //  - A node that is not PUBLIC is there, greyed: its id, and nothing it says. A claim that names it
 //    gives an address of ours in place of its own, and leaves its name out of the words.
-//  - What would say it all the same goes with it: another form of its address, a credential about it,
-//    a letter to or from it, the published copy of a claim that names it.
+//  - What would say it all the same goes with it: another form of its address, a claim that it is the
+//    same as something else, a credential about it, a letter to or from it, the published copy of a
+//    claim that names it.
 //  - Looking anything up by what is withheld finds what an address nobody wrote finds, and takes as long.
 //
 // Who sees more than this is in lib/exposure.ts.
@@ -51,9 +52,15 @@ export const endInWords = (uri: string): string => (uri.startsWith(`${getBaseUrl
 interface Naming {
   nodes: number[];
   by: boolean;
+  /** It says that two addresses are one, so each of its ends says who the withheld one is. */
+  same: boolean;
   /** What it calls them: the name it was said under, and the one it was asked for. */
   names: string[];
 }
+
+/** Claims that two addresses are one: the same person, or an account of theirs (api/identity.ts). */
+const SAME = [{ claim: ['SAME_AS', 'same_as', 'HAS_ACCOUNT', 'has_account'] }, { claim: ['RELATED_TO', 'related_to'], aspect: ['relationship:same-as'] }];
+export const saysSame = (claim: Row): boolean => SAME.some((kind) => Object.entries(kind).every(([field, values]) => values.includes(claim[field])));
 
 /** The record of a claim on another network, which says everything the claim did when it went out. */
 const isRecord = (uri: unknown): uri is string => typeof uri === 'string' && uri.startsWith('at://');
@@ -75,6 +82,11 @@ class Withheld {
   /** What has been looked up while this was in use: what claims name, by number, and the records of those that name one, with the claim of each. */
   private claims = new Map<number, Naming | null>();
   private records: Map<string, number> | null = null;
+  /** What a query is asked with, written out: two that are alike here ask alike. */
+  get asks(): string {
+    return (this.written ??= JSON.stringify([...this.byUri, ...this.credentials, ...this.along]));
+  }
+  private written?: string;
 
   add(id: number, uris: string[]): void {
     this.ids.add(id);
@@ -133,7 +145,7 @@ class Withheld {
     const hidden = ENDS.filter((end) => this.node(claim[end]) !== undefined);
     if (!hidden.length) return null;
     const by = hidden.includes('sourceURI') || hidden.includes('issuerId');
-    return { nodes: [...new Set(hidden.map((end) => this.node(claim[end])!))], by, names: by && claim.author ? [claim.author] : [] };
+    return { nodes: [...new Set(hidden.map((end) => this.node(claim[end])!))], by, same: saysSame(claim), names: by && claim.author ? [claim.author] : [] };
   }
   /** Words, or JSON with words in it, without the names and addresses of the nodes. */
   unnamed<T>(said: T, { nodes, names }: Naming): T {
@@ -158,11 +170,15 @@ class Withheld {
     });
     this.records = new Map(nodes.map((n) => [n.nodeUri, n.claimId!]));
   }
+  /** A claim that is at hand and names none needs no looking up. */
+  know(claim: Row): void {
+    if (typeof claim.id === 'number' && !this.claims.has(claim.id) && ENDS.every((end) => end in claim) && !this.namingOf(claim)) this.claims.set(claim.id, null);
+  }
   /** Looks up which of these claims name a withheld node. */
   async learn(everything: PrismaClient, claimIds: number[]): Promise<void> {
     const ids = [...new Set(claimIds)].filter((id) => !this.claims.has(id));
     if (!ids.length) return;
-    const claims = await everything.claim.findMany({ where: { id: { in: ids } }, select: { id: true, subject: true, object: true, sourceURI: true, issuerId: true, author: true } });
+    const claims = await everything.claim.findMany({ where: { id: { in: ids } }, select: { id: true, subject: true, object: true, sourceURI: true, issuerId: true, author: true, claim: true, aspect: true } });
     const found = new Map(claims.map((claim) => [claim.id, this.namingOf(claim)]));
     // An answer to a request, and a credential taken up, have the name that was typed for them in their words.
     const theirs = { claimId: { in: claims.map((claim) => claim.id).filter((id) => found.get(id)) } };
@@ -248,12 +264,14 @@ async function credentialsWith(everything: PrismaClient, uris: string[]): Promis
 // One page reads many rows, so what is withheld is asked for once a second and not once a row.
 const KEPT_MS = 1000;
 const kept = new WeakMap<PrismaClient, { at: number; found: Promise<Withheld> }>();
+/** The last answer, whenever that was. Only to ask the database with while the next one comes (shown). */
+const before = new WeakMap<PrismaClient, Withheld>();
 export function withheldNodes(everything: PrismaClient): Promise<Withheld> {
   const known = kept.get(everything);
   if (known && Date.now() - known.at < KEPT_MS) return known.found;
   const found = find(everything);
   kept.set(everything, { at: Date.now(), found });
-  found.catch(() => kept.delete(everything));
+  found.then((withheld) => before.set(everything, withheld), () => kept.delete(everything));
   return found;
 }
 
@@ -276,7 +294,7 @@ const ADDRESSES: Record<string, string[]> = { Claim: ENDS, Node: ['nodeUri'], Ur
 /** The fields of a claim and of its own node that can say what is withheld: nothing that names a withheld node is found by them. */
 const WORDS: Record<string, string[]> = { Claim: ['statement', 'claimAddress'], Node: ['descrip'] };
 /** What the rules have to know of a row to be able to apply. */
-const NEEDED: Record<string, string[]> = { Claim: ['id', 'exposure', ...ENDS], Node: ['id', 'exposure', 'claimId'], Edge: ['id', 'startNodeId', 'endNodeId'], Image: ['id', 'claimId', 'owner', 'metadata'], UriEntity: ['uri'] };
+const NEEDED: Record<string, string[]> = { Claim: ['id', 'exposure', 'claim', 'aspect', ...ENDS], Node: ['id', 'exposure', 'claimId'], Edge: ['id', 'startNodeId', 'endNodeId', 'claimId'], Image: ['id', 'claimId', 'owner', 'metadata', 'url'], UriEntity: ['uri'] };
 
 const all = (...conditions: (Row | undefined)[]): Row => {
   const real = conditions.filter((c): c is Row => !!c && Object.keys(c).length > 0);
@@ -360,13 +378,17 @@ const looksFor = (value: any): boolean => typeof value === 'string' || looksInsi
 function namesNone(model: string, withheld: Withheld): Row {
   const ids = { in: [...withheld.ids] };
   if (model === 'Node') return { OR: [{ claimId: null }, { edgesFrom: { none: { endNodeId: ids } } }] };
+  return { AND: [{ edges: { none: { OR: [{ startNodeId: ids }, { endNodeId: ids }] } } }, ...withoutAddress(withheld)] };
+}
+function withoutAddress(withheld: Withheld): Row[] {
   const addresses = withheld.uris.flatMap((uri) => [uri, withoutScheme(uri)]);
-  return {
-    AND: [
-      { edges: { none: { OR: [{ startNodeId: ids }, { endNodeId: ids }] } } },
-      ...ENDS.map((end) => (end === 'subject' ? { subject: { notIn: addresses } } : { OR: [{ [end]: null }, { [end]: { notIn: addresses } }] })),
-    ],
-  };
+  return ENDS.map((end) => (end === 'subject' ? { subject: { notIn: addresses } } : { OR: [{ [end]: null }, { [end]: { notIn: addresses } }] }));
+}
+/** Claims that don't say what else a withheld node is. No row of those comes out (isThere), and who counts by the other address counts none. */
+function tellsNone(where: Row | undefined, { withheld, ends }: Seen): Row | undefined {
+  if (ends || !withheld.ids.size || !fieldsIn(where).some((field) => ENDS.includes(field))) return undefined;
+  const others = SAME.map(({ claim, aspect }) => ({ OR: [{ claim: { notIn: claim } }, ...(aspect ? [{ aspect: null }, { aspect: { notIn: aspect } }] : [])] }));
+  return { OR: [{ AND: others }, { AND: withoutAddress(withheld) }] };
 }
 
 /** Put after a withheld address, it is one that nobody wrote. The database looks for it just as long. */
@@ -393,8 +415,9 @@ function reached(model: string, wanted: Row, picks: boolean, seen: Seen): Row {
       out[key] = { select: Object.fromEntries(Object.entries(lists as Row).map(([name, v]) => [name, v && { where: scoped(fields!.get(name)!.type, (v as Row).where, seen) }])) };
     } else if (field?.kind === 'object') {
       const inner = nested(field.type, value === true ? {} : (value as Row), seen);
-      const conditions = field.isList ? scoped(field.type, (value as Row).where, seen) : {};
-      if (field.isList) inner.where = conditions;
+      const { where } = value as Row;
+      // The edges of a claim that is there are there with it.
+      if (field.isList) inner.where = model === 'Claim' && key === 'edges' && !seen.opened.length ? all(where && guarded(field.type, where, seen)) : scoped(field.type, where, seen);
       out[key] = Object.keys(inner).length ? inner : true;
     } else {
       out[key] = value;
@@ -420,12 +443,28 @@ const put = (row: Row, values: Row) => {
   for (const [key, value] of Object.entries(values)) if (key in row) row[key] = value;
 };
 
+/** Whether a row is there at all, by what is in it. A query with a limit or a count has this in its conditions as well (rule). */
+function isThere(model: string, row: Row, { withheld, opened, ends }: Seen): boolean {
+  switch (model) {
+    case 'Claim':
+      return opened.includes(row.id) || ((!row.exposure || row.exposure === 'PUBLIC') && (ends || !(withheld.naming(row.id) ?? withheld.namingOf(row))?.same));
+    case 'Edge':
+      return ends || opened.includes(row.claimId) || !withheld.naming(row.claimId)?.same;
+    case 'Image':
+      return opened.includes(row.claimId) || (!isClosed(row.url ?? '') && (ends || !withheld.naming(row.claimId)?.same));
+    case 'UriEntity':
+      return ends || !withheld.hides(row.uri);
+    default:
+      return true;
+  }
+}
+
 /** A row as everyone sees it. `select` is what was asked for: the rest was fetched for the rules alone. */
 function show(model: string, row: any, select: Row | undefined, include: Row | undefined, seen: Seen): any {
   if (Array.isArray(row)) return row.map((r) => show(model, r, select, include, seen)).filter((r) => r !== null);
   if (!row || typeof row !== 'object') return row;
   const { withheld, opened, ends } = seen;
-  if (!ends && model === 'UriEntity' && withheld.hides(row.uri)) return null;
+  if (!isThere(model, row, seen)) return null;
 
   const fields = MODELS.get(model);
   for (const [key, asked] of Object.entries({ ...include, ...select })) {
@@ -460,9 +499,9 @@ function hideEnds(row: Row, withheld: Withheld): void {
 
 /** A node that is withheld, or the node of a claim that names one. */
 function showNode(row: Row, { withheld, opened }: Seen): void {
-  if ((row.exposure && row.exposure !== 'PUBLIC') || withheld.ids.has(row.id)) return put(row, { nodeUri: greyUri(row.id), ...GREY, exposure: row.exposure === 'PUBLIC' ? 'PRIVATE' : row.exposure });
-  for (const picture of ['image', 'thumbnail']) if (withheld.inFile(row[picture])) row[picture] = null;
   const naming = opened.includes(row.claimId) ? null : withheld.naming(row.claimId);
+  if ((row.exposure && row.exposure !== 'PUBLIC') || withheld.ids.has(row.id) || naming?.same) return put(row, { nodeUri: greyUri(row.id), ...GREY, exposure: row.exposure === 'PUBLIC' ? 'PRIVATE' : row.exposure });
+  for (const picture of ['image', 'thumbnail']) if (withheld.inFile(row[picture])) row[picture] = null;
   // Its picture is the claim's first file, whatever that is: a letter's has the name in its address. The files themselves are under showFile.
   if (naming) put(row, { descrip: withheld.unnamed(row.descrip, naming), image: null, thumbnail: null, ...(isRecord(row.nodeUri) && { nodeUri: claimUri(row.claimId) }) });
 }
@@ -487,8 +526,7 @@ const reachesRecords = (where: any): boolean =>
 /** The claim whose ends decide what this row shows, when they are not in it. */
 function claimToLearn(model: string, row: Row, withheld: Withheld): number | null {
   if (model === 'Claim') return withheld.namingOf(row) ? row.id ?? null : null; // for the names in its words
-  if (model === 'Node') return row.descrip || row.image || row.thumbnail || isRecord(row.nodeUri) ? row.claimId ?? null : null;
-  return model === 'Image' ? row.claimId ?? null : null;
+  return ['Node', 'Edge', 'Image'].includes(model) ? row.claimId ?? null : null;
 }
 
 /** Every row in an answer, with its model. */
@@ -512,6 +550,18 @@ function refuseRaw({ args, query }: { args: any; query: (args: any) => Promise<a
   return query(args);
 }
 
+// Whether a row is there can be read off the row (isThere), so a read that brings all it is about needs no
+// condition for it. That matters: Prisma makes one query of many reads by key only while there is nothing
+// else in them, and a condition on the address of files has the database unpack every file kept in a row.
+const TELLS_ITSELF = ['Claim', 'Node', 'UriEntity', 'Image'];
+/** The key of a read by one key and nothing else, or null. */
+function keyIn(model: string, operation: string, args: any): string | null {
+  const [[key, value] = ['', null], ...more] = Object.entries(args?.where ?? {});
+  return operation === 'findUnique' && !more.length && ['string', 'number'].includes(typeof value) && (TELLS_ITSELF.includes(model) || !RULED.includes(model)) ? key : null;
+}
+/** A list of files without a limit. */
+const isWhole = (model: string, operation: string, args: any): boolean => model === 'Image' && operation === 'findMany' && !['take', 'skip', 'cursor', 'distinct'].some((part) => args?.[part] !== undefined);
+
 /** A greyed node's address, looked up, gives the greyed node. */
 function greyEntity(uri: string, nodeId: number): Row {
   const never = new Date(0);
@@ -534,17 +584,29 @@ export function shown(everything: PrismaClient, { opened = [] as number[], ends 
             return written;
           }
           if (!RULED.includes(model) && !args?.include && !args?.select) return query(args);
-          const seen: Seen = { withheld: await withheldNodes(everything), opened, ends };
-          const hides = !ends && seen.withheld.ids.size > 0;
-          if (hides && reachesRecords(args?.where)) await seen.withheld.learnRecords(everything);
-          const one = operation.startsWith('findUnique') || operation.startsWith('findFirst');
-          let { where } = args ?? {};
-          if (one && model === 'UriEntity' && seen.withheld.greyed(where?.uri) !== undefined) return greyEntity(where.uri, seen.withheld.greyed(where.uri)!);
-          if (one && model === 'Node' && seen.withheld.greyed(where?.nodeUri) !== undefined) where = { id: seen.withheld.greyed(where.nodeUri) };
+          const by = keyIn(model, operation, args);
+          const ask = async (withheld: Withheld): Promise<any> => {
+            const seen: Seen = { withheld, opened, ends };
+            const hides = !ends && withheld.ids.size > 0;
+            if (hides && reachesRecords(args?.where)) await withheld.learnRecords(everything);
+            const one = operation.startsWith('findUnique') || operation.startsWith('findFirst');
+            let { where } = args ?? {};
+            if (one && model === 'UriEntity' && withheld.greyed(where?.uri) !== undefined) return greyEntity(where.uri, withheld.greyed(where.uri)!);
+            if (one && model === 'Node' && withheld.greyed(where?.nodeUri) !== undefined) where = { id: withheld.greyed(where.nodeUri) };
 
-          // A unique read keeps its key at the top, where Prisma looks for it.
-          const conditions = operation.startsWith('findUnique') ? { ...where, AND: [scoped(model, where, seen)] } : scoped(model, where, seen);
-          const found = await query({ ...nested(model, args ?? {}, seen), where: conditions });
+            let conditions = by || isWhole(model, operation, args) ? guarded(model, where, seen) : scoped(model, where, seen);
+            // A unique read keeps its key at the top, where Prisma looks for it.
+            if (!by && operation.startsWith('findUnique')) conditions = { ...where, AND: [conditions] };
+            else if (model === 'Claim' && operation !== 'findMany') conditions = all(conditions, tellsNone(where, seen));
+            return query({ ...nested(model, args ?? {}, seen), where: conditions });
+          };
+          // What is withheld is seldom other than at the last look. So the database is asked by that while the
+          // next look is under way, and when something has changed, what came goes and is asked for again.
+          const last = reachesRecords(args?.where) ? undefined : before.get(everything);
+          const [withheld, early] = await Promise.all([withheldNodes(everything), last && ask(last)]);
+          const found = last?.asks === withheld.asks ? early : await ask(withheld);
+          const seen: Seen = { withheld, opened, ends };
+          const hides = !ends && withheld.ids.size > 0;
           if (operation === 'count') return found;
           if (operation === 'aggregate') {
             for (const part of ['_min', '_max']) if (found[part]) show(model, found[part], undefined, undefined, seen);
@@ -552,10 +614,13 @@ export function shown(everything: PrismaClient, { opened = [] as number[], ends 
           }
           if (hides) {
             const rows = rowsIn(model, found);
+            for (const [of, row] of rows) if (of === 'Claim') withheld.know(row);
             const claims = rows.flatMap(([of, row]) => claimToLearn(of, row, seen.withheld) ?? []);
             const records = rows.some(([of, row]) => (of === 'Claim' ? ENDS.some((end) => isRecord(row[end])) : of === 'UriEntity' && isRecord(row.uri)));
-            await Promise.all([seen.withheld.learn(everything, claims), records && seen.withheld.learnRecords(everything)]);
+            await Promise.all([withheld.learn(everything, claims), records && withheld.learnRecords(everything)]);
           }
+          // Found by what it says, a withheld node is not there (scoped).
+          if (by && by !== 'id' && model === 'Node' && !ends && found && (found.exposure !== 'PUBLIC' || withheld.along.includes(found.id)) && withheld.greyed(args.where.nodeUri) === undefined) return null;
           return show(model, found, args?.select, args?.include, seen);
         },
       },

@@ -9,7 +9,7 @@ import type { Claim, Exposure, Node, PrismaClient } from '@prisma/client';
 import { AuthRequest, optionalToken } from './auth';
 import { getVerifiedClientIssuer } from './clientAuth';
 import { claimUri, numberIn } from './addresses';
-import { anyWithheld, inside, opened, prisma, privateClaimsAbout, privateClaimsBy } from './prisma';
+import { anyWithheld, ClaimKey, inside, opened, prisma, privateClaimsAbout, privateClaimsBy, privateClaimWith, withheldLevel } from './prisma';
 import { KEY_HEADER, keyHash } from './requests';
 import { requireSecret } from './secrets';
 import { GREY_NAME, nodeUriOf } from './shown';
@@ -25,33 +25,63 @@ export function askedExposure(body: any): Exposure | null {
 /** A public row has no level on it (lib/shown.ts). */
 export const isPrivate = (row: { exposure?: Exposure | null } | null | undefined): boolean => !!row?.exposure && row.exposure !== 'PUBLIC';
 
-/** For routes that make public claims only: asked for a private one, they make none. */
-export function publicOnly(req: Request, res: Response, next: NextFunction): any {
-  return askedExposure(req.body) === 'PUBLIC' ? next() : res.status(400).json({ success: false, error: 'This makes public claims only. Send a private one to /api/claims.' });
+/** The old form for claims with pictures has the claim as text in it (api/legacyClaims.ts). */
+function claimInForm(body: any): any {
+  try {
+    return JSON.parse(body?.dto);
+  } catch {
+    return null; // there is none
+  }
 }
+const unlessPrivate = (said: any[], res: Response, next: NextFunction): any =>
+  said.every((part) => askedExposure(part) === 'PUBLIC') ? next() : res.status(400).json({ success: false, error: 'This makes public claims only. Send a private one to /api/claims.' });
+/** For what everyone will see: asked to keep it private, it is refused before anything of it is saved. */
+export function publicOnly(req: Request, res: Response, next: NextFunction): any {
+  return unlessPrivate([req.query, req.body, claimInForm(req.body)], res, next);
+}
+/** The routes that keep something private, or say themselves why they can't. */
+const KEEP = /^\/api\/((v4\/)?claims|claims\/[^/]+\/(correction|additions)|testimonial-requests\/[^/]+\/answers)\/?$/i;
+/**
+ * In front of every route that saves, so that none passes over the word, one added later neither. A form with
+ * a file in it is read by its own route, which asks publicOnly or askedExposure itself.
+ */
+export function heedExposure(req: Request, res: Response, next: NextFunction): any {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  return unlessPrivate(KEEP.test(req.path) ? [req.query] : [req.query, req.body], res, next);
+}
+/** What is said to whoever asks for it too late. */
+export const GONE_OUT = 'A public claim can’t be made private: it has already gone out.';
 
 // ── The signer ───────────────────────────────────────────────────────────────
 
-/** Whether whoever sent this signed the claim: signed in as them, as the app that made it, or with the signer's key. */
-export async function isSigner(req: AuthRequest, claim: { id: number; issuerId: string | null }): Promise<boolean> {
-  const issuers = [...(req.user?.id ? await userIssuerAliases(Number(req.user.id)) : []), await getVerifiedClientIssuer(req)];
-  if (claim.issuerId && issuers.includes(claim.issuerId)) return true;
+interface Sender { issuers: string[]; signerKeyHash: string | null }
+/** What a call has in it to say who sent it: a sign-in, an app of ours, or a signer's key. Most reads have nothing. */
+async function senderOf(req: AuthRequest): Promise<Sender | null> {
+  const issuers = [...(req.user?.id ? await userIssuerAliases(Number(req.user.id)) : []), await getVerifiedClientIssuer(req)].filter((uri): uri is string => !!uri);
   const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
+  return issuers.length || signerKeyHash ? { issuers, signerKeyHash } : null;
+}
+/** Whether whoever sent this signed the claim: signed in as them, as the app that made it, or with the signer's key. */
+async function isSigner(sender: Sender | null, claim: { id: number; issuerId: string | null }): Promise<boolean> {
+  if (!sender) return false;
+  if (claim.issuerId && sender.issuers.includes(claim.issuerId)) return true;
+  const { signerKeyHash } = sender;
   return !!signerKeyHash && !!(await prisma.requestAnswer.findFirst({ where: { claimId: claim.id, signerKeyHash }, select: { claimId: true } }));
 }
 
-/** The database as whoever sent this may read it: everyone's view, and claim `id` in full when they signed it. */
+/** The database as whoever sent this may read it: everyone's view, and claim `id` in full when they signed it, with what they added to it. */
 export async function databaseFor(req: AuthRequest, id: number): Promise<PrismaClient> {
-  const claim = Number.isInteger(id) && id > 0 ? await opened([id]).claim.findUnique({ where: { id }, select: { id: true, issuerId: true, exposure: true } }) : null;
-  if (!claim || !(await isSigner(req, claim))) return prisma;
-  if (!isPrivate(claim)) return opened([id]);
-  // What a signer added to a private claim is private with it.
-  const added = await prisma.requestAnswer.findMany({ where: { addsTo: id }, select: { claimId: true } });
-  return opened([id, ...added.map((a) => a.claimId)]);
+  const sender = Number.isInteger(id) && id > 0 ? await senderOf(req) : null;
+  if (!sender) return prisma;
+  const claim = await opened([id]).claim.findUnique({ where: { id }, select: { id: true, issuerId: true } });
+  if (!claim || !(await isSigner(sender, claim))) return prisma;
+  // Others can have added to it too, who vouch for it. What they said is theirs.
+  const parts = await prisma.requestAnswer.findMany({ where: { OR: [{ claimId: id }, { addsTo: id }] }, select: { claimId: true, addsTo: true, signerKeyHash: true } });
+  const own = parts.find((part) => part.claimId === id)?.signerKeyHash;
+  return opened([id, ...parts.filter((part) => part.addsTo === id && part.signerKeyHash === own).map((part) => part.claimId)]);
 }
 
-const withheldClaim = async (id: number): Promise<Exposure | null> =>
-  Number.isInteger(id) && id > 0 ? (await opened([id]).claim.findUnique({ where: { id }, select: { exposure: true } }))?.exposure ?? null : null;
+const withheldClaim = async (id: number): Promise<Exposure | null> => (Number.isInteger(id) && id > 0 ? withheldLevel(id) : null);
 
 /** The private claims of a signed-in person, by every name they have signed with, and the database with those in it. */
 export async function ownPrivateClaims(issuers: string[], take: number): Promise<{ claims: Claim[]; db: PrismaClient }> {
@@ -98,7 +128,7 @@ export function atTheDoor(req: AuthRequest, res: Response, next: NextFunction): 
     optionalToken(req, res, () => {
       (async () => {
         const claim = await opened([id]).claim.findUnique({ where: { id }, select: { id: true, issuerId: true } });
-        if (claim && ((await isSigner(req, claim)) || opensFiles(req.query.token, id))) return next();
+        if (claim && ((await isSigner(await senderOf(req), claim)) || opensFiles(req.query.token, id))) return next();
         return res.status(403).json({ success: false, error: GREY_NAME, ...(await greyClaim(id)) });
       })().catch(next);
     });
@@ -133,6 +163,12 @@ export function databaseForFiles(req: Request): PrismaClient {
 // ── A new private claim ──────────────────────────────────────────────────────
 
 /**
+ * The private claim that the same signer made of the same words. The database holds one claim of each, at
+ * whatever level, so a new one can't be saved beside it. Null for anyone who has not proven to be that signer.
+ */
+export const ownPrivateClaim = async (issuers: string[], key: ClaimKey) => (key.issuerId && issuers.includes(key.issuerId) ? privateClaimWith(key) : null);
+
+/**
  * A number for a private claim. Not from the table's own series, where the claims before and after
  * it tell when it was made. The pipeline takes the highest claim in the graph for the newest one, so
  * a number from here never goes into an edge.
@@ -159,7 +195,7 @@ export async function isAllPublic(claim: Pick<Claim, 'subject' | 'object' | 'sou
 
 type Ends = Pick<Claim, 'id' | 'subject' | 'object' | 'lastUpdatedAt'>;
 export type GreyNode = Omit<Node, 'id'> & { id: string };
-const ENDS = { id: true, subject: true, object: true, lastUpdatedAt: true } as const;
+const ENDS = { id: true, subject: true, object: true, lastUpdatedAt: true, exposure: true } as const;
 
 /** A private claim's place in the graph. It has no row there, so whatever copies the graph does not have it. */
 const place = (claimId: number): string => `claim-${claimId}`;
@@ -226,7 +262,8 @@ async function publicEnds(claim: Ends): Promise<Node[]> {
 export async function greyClaim(id: number): Promise<{ claim: { id: number; exposure: Exposure }; connects: Node[] } | null> {
   const exposure = await withheldClaim(id);
   const claim = exposure && (await opened([id]).claim.findUnique({ where: { id }, select: ENDS }));
-  return claim ? { claim: { id, exposure }, connects: await publicEnds(claim) } : null;
+  // A public one is here because it says what else a private node is: what it connects would say who that is.
+  return claim ? { claim: { id, exposure }, connects: isPrivate(claim) ? await publicEnds(claim) : [] } : null;
 }
 
 /** The same as a node of the graph, with its edges. */
@@ -247,10 +284,10 @@ export async function greyPlace(typed: string) {
   return edge ? { ...edge.startNode, edgesFrom: [edge], edgesTo: [] } : null;
 }
 
-/** Nodes of the graph, with the private claims that touch them. */
-export async function withPrivateClaims<N extends { id: number; nodeUri: string; exposure?: Exposure; edgesTo: any[] }>(nodes: N[], limit: number): Promise<N[]> {
+/** Nodes of the graph, with the private claims that touch them. A held one doesn't, as in public (shownEdges), unless it is looked at itself. */
+export async function withPrivateClaims<N extends { id: number; nodeUri: string; exposure?: Exposure; edgesTo: any[] }>(nodes: N[], limit: number, lookingAt?: number): Promise<N[]> {
   const open = nodes.filter((n) => !isPrivate(n));
-  const ids = open.length ? await privateClaimsAbout(open.map((n) => n.nodeUri)) : [];
+  const ids = open.length ? await privateClaimsAbout(open.map((n) => n.nodeUri), lookingAt) : [];
   if (!ids.length) return nodes;
   const [claims, itsOwn] = await Promise.all([opened(ids).claim.findMany({ where: { id: { in: ids } }, select: ENDS, orderBy: { id: 'asc' } }), ofPrivateClaims(open)]);
   const about = new Map(open.filter((n) => !itsOwn.has(n.nodeUri)).map((node) => [node, claims.filter((c) => [c.subject, c.object].some((uri) => uri && nodeUriOf(uri) === node.nodeUri))]));

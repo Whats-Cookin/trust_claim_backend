@@ -64,7 +64,7 @@ export async function getClaimGraph(req: Request, res: Response): Promise<Respon
       },
     });
 
-    const shownNodes = [...(grey ? [grey] : []), ...(await withPrivateClaims(nodes, 50))];
+    const shownNodes = [...(grey ? [grey] : []), ...(await withPrivateClaims(nodes, 50, numericClaimId))];
     return res.json({
       nodes: shownNodes,
       count: shownNodes.length,

@@ -37,21 +37,24 @@ export async function getFeed(req: Request, res: Response) {
       where.object = { contains: 'credential', ...(searchTerm && { mode: 'insensitive' }) };
     }
 
-    // Get claims with their edges
-    const claims = await prisma.claim.findMany({
-      where,
-      orderBy: searchTerm ? { id: 'desc' } : { effectiveDate: 'desc' },
-      skip: (pageNum - 1) * limitNum,
-      take: limitNum,
-      include: {
-        edges: {
-          include: {
-            startNode: true,
-            endNode: true
+    // Get claims with their edges, and how many there are in all
+    const [claims, total] = await Promise.all([
+      prisma.claim.findMany({
+        where,
+        orderBy: searchTerm ? { id: 'desc' } : { effectiveDate: 'desc' },
+        skip: (pageNum - 1) * limitNum,
+        take: limitNum,
+        include: {
+          edges: {
+            include: {
+              startNode: true,
+              endNode: true
+            }
           }
         }
-      }
-    });
+      }),
+      prisma.claim.count({ where })
+    ]);
 
     // Transform to feed entries
     const entries = await Promise.all(claims.map(async claim => {
@@ -93,9 +96,6 @@ export async function getFeed(req: Request, res: Response) {
       };
     }));
     
-    // Get total count for pagination
-    const total = await prisma.claim.count({ where });
-
     res.json({ 
       entries,
       pagination: {

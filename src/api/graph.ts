@@ -93,7 +93,7 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
       }));
 
       // Return simple format expected by frontend
-      const shownNodes = [...(grey ? [{ ...grey, isAttested: false }] : []), ...(await withPrivateClaims(nodesWithFlags, 50))];
+      const shownNodes = [...(grey ? [{ ...grey, isAttested: false }] : []), ...(await withPrivateClaims(nodesWithFlags, 50, claimId))];
       return res.json({
         nodes: shownNodes,
         count: shownNodes.length
