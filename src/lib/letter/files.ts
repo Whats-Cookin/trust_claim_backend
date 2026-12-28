@@ -172,7 +172,27 @@ async function openToSign(pdf: Buffer): Promise<PDFDocument> {
 
 const EDGE = 28; // what printers cut off, and where page numbers stand
 const AIR = { name: 14, code: 24 }; // between the letter and what is added
-const CODE = 68;
+
+interface Line { top: number; bottom: number; left: number; right: number }
+
+/**
+ * Where a letter leaves room to sign by hand: between a short closing and the printed name, which
+ * begins at the same place on its line. The highest such gap, so that a page number is not a name.
+ */
+export function signingGap(lines: Line[], width: number): { top: number; bottom: number; left: number } | null {
+  for (let i = 1; i < lines.length; i++) {
+    const [closing, name] = [lines[i - 1], lines[i]];
+    const tall = name.top - closing.bottom;
+    const short = (line: Line) => line.right - line.left < width * 0.42;
+    const block = lines.slice(i).findIndex((line, n, rest) => n > 0 && line.top - rest[n - 1].bottom > GAP.least);
+    const under = block < 0 ? lines.length - i : block;
+    if (tall >= GAP.least && tall <= GAP.most && short(closing) && short(name) && Math.abs(closing.left - name.left) <= 8 && under <= 6 && lines.length - i <= 9) {
+      return { top: closing.bottom, bottom: name.top, left: name.left };
+    }
+  }
+  return null;
+}
+const GAP = { least: 26, most: 150 };
 
 /** What is where on a page. One pixel is one point. */
 class Seen {
@@ -207,6 +227,23 @@ class Seen {
   }
   /** For each point down the page, is there anything between two edges? */
   rows = (x0: number, x1: number) => Array.from({ length: this.height }, (_, y) => this.anything(x0, x1, y, y + 1));
+  /** The lines on the page: how far down each begins and ends, and where its ink begins and ends. */
+  lines(): Line[] {
+    const lines: { top: number; bottom: number }[] = [];
+    this.rows(0, this.width).forEach((inked, y) => {
+      const last = lines[lines.length - 1];
+      if (!inked) return;
+      if (last?.bottom === y) last.bottom = y + 1;
+      else lines.push({ top: y, bottom: y + 1 });
+    });
+    return lines.map(({ top, bottom }) => {
+      const inked = (x: number) => this.anything(x, x + 1, top, bottom);
+      let [left, right] = [0, this.width - 1];
+      while (left < right && !inked(left)) left++;
+      while (right > left && !inked(right)) right--;
+      return { top, bottom, left, right };
+    });
+  }
   /** How far in the text begins, on its left and on its right. */
   sides(): [number, number] {
     const [least, most] = [36, Math.min(108, this.width / 4)];
@@ -237,10 +274,18 @@ function dropPrograms(doc: PDFDocument): void {
   names?.delete(PDFName.of('JavaScript'));
 }
 
+/** Is the signer's name printed here? People leave out a middle name or a title, so the last part of it decides. */
+const nameIsOn = (text: string, name: string) => {
+  const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const last = plain(name).split(/[^\p{L}'’-]+/u).filter((part) => part.length > 1).pop();
+  return !!last && plain(text).split(/[^\p{L}'’-]+/u).includes(last);
+};
+
 /**
- * The PDF with the signer's name and the code on it, in blank space under the letter's last lines,
- * or on a page of its own when there is none. `signed`: their signature is on it already, so only
- * the code is added. A file that a PDF program signed comes back as it was.
+ * The PDF as its signer leaves it. The signature goes over the printed name when the letter has a
+ * gap for one; without a gap, their name goes with it under the last lines, or on a page of its
+ * own when there is no room. The code stands at the right. `signed`: their signature is on it
+ * already, so only the code is added. A file that a PDF program signed comes back as it was.
  */
 export async function signPdf(pdf: Buffer, by: { name: string; when: string; signed: boolean }, marks: Marks): Promise<Buffer> {
   if (signedInside(pdf)) return pdf;
@@ -252,22 +297,41 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
   // A page that is stored turned has its own idea of down.
   const seen = page.getRotation().angle % 360 === 0 ? await Seen.of(pdf, last) : null;
   const [left, right] = seen?.sides() ?? [72, 72];
-  const width = by.signed ? CODE : box.width - left - right;
-  const strip = typeset(
-    'stamp',
-    { width, signed: by.signed, name: by.name, role: [by.when], ink: !!marks.ink, address: marks.address },
-    { 'ink.png': marks.ink, 'qr.svg': Buffer.from(marks.qr) }
-  );
-  const [added] = await doc.embedPdf(strip.pdf);
 
-  const x = box.width - right - width;
-  const air = by.signed ? AIR.code : AIR.name;
-  const down = seen && roomBelow(by.signed ? seen.rows(x - 8, x + width + 8) : seen.rows(0, box.width), added.height, air);
-  if (down === null) {
+  const files = { 'ink.png': marks.ink, 'qr.svg': Buffer.from(marks.qr) };
+  const strip = async (shows: 'all' | 'code' | 'ink', width: number) => {
+    const { pdf: made } = typeset('stamp', { shows, width, name: by.name, when: by.signed ? '' : by.when, role: [], ink: !!marks.ink, address: marks.address }, files);
+    return (await doc.embedPdf(made))[0];
+  };
+  type Strip = Awaited<ReturnType<typeof strip>>;
+  const put = (what: Strip, x: number, down: number, scale = 1) => {
+    const [width, height] = [what.width * scale, what.height * scale];
+    page.drawPage(what, { x: box.x + x, y: box.y + box.height - down - height, width, height });
+  };
+  const putOnNewPage = (what: Strip) => {
     const extra = doc.addPage([box.width, box.height]);
-    extra.drawPage(added, { x, y: box.height - 72 - added.height, width, height: added.height });
+    extra.drawPage(what, { x: box.width - right - what.width, y: box.height - 72 - what.height });
+  };
+
+  const text = seen && !by.signed ? await withPdf(pdf, (d) => d.getPage(last).getText()) : '';
+  const gap = seen && nameIsOn(text, by.name) ? signingGap(seen.lines(), box.width) : null;
+  if (gap || by.signed) {
+    if (gap) {
+      const ink = await strip('ink', 0);
+      const tall = gap.bottom - gap.top;
+      const scale = Math.min(1, (tall - 4) / ink.height, 220 / ink.width);
+      put(ink, gap.left, gap.top + (tall - ink.height * scale) / 2, scale);
+    }
+    const code = await strip('code', 0);
+    const x = box.width - right - code.width;
+    const down = seen && roomBelow(seen.rows(x - 8, x + code.width + 8), code.height, AIR.code);
+    if (down === null) putOnNewPage(code);
+    else put(code, x, down + AIR.code);
   } else {
-    page.drawPage(added, { x: box.x + x, y: box.y + box.height - down - air - added.height, width, height: added.height });
+    const all = await strip('all', box.width - left - right);
+    const down = seen && roomBelow(seen.rows(0, box.width), all.height, AIR.name);
+    if (down === null) putOnNewPage(all);
+    else put(all, left, down + AIR.name);
   }
   return Buffer.from(await doc.save());
 }

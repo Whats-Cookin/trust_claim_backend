@@ -13,16 +13,28 @@
 #let lines(list) = list.map(s => [#s]).join(linebreak())
 
 // d.ink: a drawn name in /ink.png. Without one, the typed name in a script.
-#let closing(d) = grid(
+#let signature(d) = if d.ink {
+  image("/ink.png", height: 48pt, width: 220pt, fit: "contain", alt: d.name)
+} else {
+  text(font: script, size: calc.min(40pt, 800pt / d.name.clusters().len()), fill: rgb("#1b2a57"), top-edge: "bounds", bottom-edge: "bounds", d.name)
+}
+
+// The code, with the address it opens for people who have the letter on paper.
+#let code(d, when: "") = align(end, {
+  set text(font: ui, size: 6pt, fill: gray)
+  set par(leading: 0.45em)
+  link(d.address, image("/qr.svg", width: 72pt, alt: d.address))
+  v(4pt, weak: true)
+  if when != "" { [Signed #when]; linebreak() }
+  d.address.replace(regex("^https?://"), "")
+})
+
+#let closing(d, when: "") = grid(
   columns: (1fr, auto),
   column-gutter: 16pt,
   align: (start + bottom, end + bottom),
   {
-    if d.ink {
-      image("/ink.png", height: 48pt, width: 220pt, fit: "contain", alt: d.name)
-    } else {
-      text(font: script, size: calc.min(40pt, 800pt / d.name.clusters().len()), fill: rgb("#1b2a57"), top-edge: "bounds", bottom-edge: "bounds", d.name)
-    }
+    signature(d)
     v(10pt, weak: true)
     strong(d.name)
     if d.role.len() > 0 {
@@ -30,5 +42,5 @@
       text(size: 0.9em, fill: gray, lines(d.role))
     }
   },
-  link(d.address, image("/qr.svg", width: 82pt, alt: d.address)),
+  code(d, when: when),
 )

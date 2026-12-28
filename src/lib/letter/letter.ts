@@ -99,7 +99,7 @@ export async function makeLetter(sent: any, said: Said, about: { address: string
         heading, when, name: said.author, org: box.org, greeting: box.greeting, closing: box.closing,
         contact: [box.place, box.web, box.mail].filter(Boolean),
         paragraphs: said.statement!.split(/\n\s*\n/),
-        role: roleLines(box),
+        role: box.title.split('\n').filter(Boolean),
       },
       logoData,
       marks
@@ -120,10 +120,6 @@ export function letterOn(media: Image[]): LetterMeta | null {
   const row = media.filter(isLetter).sort((a, b) => a.id - b.id).pop();
   return row ? (row.metadata as unknown as LetterMeta) : null;
 }
-
-/** The lines under the name: the title, and the organization when the title doesn't have it. */
-export const roleLines = ({ title, org }: Pick<Sheet, 'title' | 'org'>): string[] =>
-  [...title.split('\n'), org && !title.includes(org) ? org : ''].filter(Boolean);
 
 /** A letter on a claim, as its page shows it. */
 export async function letterOf(claimId: number, row: Image): Promise<Letter> {

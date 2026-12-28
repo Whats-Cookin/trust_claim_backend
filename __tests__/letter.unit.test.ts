@@ -1,7 +1,7 @@
 // Letters: what an uploaded file may be, and what signing one does to it.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { FileProblem, pagePictures, readUpload, signPdf, writeLetter } from '../src/lib/letter/files';
-import { letterProblem, roleLines } from '../src/lib/letter/letter';
+import { FileProblem, pagePictures, readUpload, signingGap, signPdf, writeLetter } from '../src/lib/letter/files';
+import { letterProblem } from '../src/lib/letter/letter';
 import type { RequestDocument } from '../src/lib/letter/documents';
 import { qrSvg } from '../src/lib/qr';
 
@@ -32,6 +32,18 @@ describe('signing a PDF', () => {
   it('adds a page when there is no room', async () => {
     expect(await pagesIn(await signPdf(await pdf(...lines(740, 40)), by, marks))).toBe(2);
   });
+  it('goes in the gap over a printed name, and leaves the name printed once', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    [['She was easy to guide, and showed initiative in everything she did for the team.', 700], ['Sincerely,', 660], ['Grace Hopper', 600], ['Director', 584], ['Page 1', 60]].forEach(([line, y]) => page.drawText(line as string, { x: 72, y: y as number, size: 11 }));
+    const file = Buffer.from(await doc.save());
+    const words = async (name: string) => (await pagePictures(await signPdf(file, { ...by, name }, marks)))[0].text;
+    // The script on top of it, and the name as it was printed.
+    expect((await words('Grace B. Hopper')).match(/Hopper/g)).toHaveLength(2);
+    expect(await words('Grace B. Hopper')).toContain('Signed 28 December 2026');
+    // Somebody else's name goes under it, in full.
+    expect((await words('Ada Lovelace')).match(/Lovelace/g)).toHaveLength(2);
+  });
   it('adds the code alone when their signature is there already', async () => {
     const [page] = await pagePictures(await signPdf(await pdf(...lines(720, 400)), { ...by, signed: true }, marks));
     expect(page.text).not.toContain('Grace Hopper');
@@ -39,6 +51,19 @@ describe('signing a PDF', () => {
   it('leaves a file that a PDF program signed byte for byte', async () => {
     const file = Buffer.concat([await pdf(700), Buffer.from('\n% /ByteRange [0 1 2 3]')]);
     expect(await signPdf(file, by, marks)).toEqual(file);
+  });
+});
+
+describe('the gap for a signature', () => {
+  const line = (top: number, left: number, right: number) => ({ top, bottom: top + 10, left, right });
+  const words = line(100, 72, 540);
+  it.each([
+    ['between a closing and a name', [words, line(120, 72, 130), line(180, 72, 150), line(196, 72, 120)], 130],
+    ['not between paragraphs', [words, line(150, 72, 540), line(200, 72, 540)], null],
+    ['not over a page number in the middle', [words, line(120, 72, 130), line(180, 300, 330)], null],
+    ['not where there is no gap', [words, line(120, 72, 130), line(136, 72, 150)], null],
+  ])('%s', (_, lines, top) => {
+    expect(signingGap(lines, 612)?.top ?? null).toBe(top);
   });
 });
 
@@ -69,10 +94,6 @@ describe('a letter written here', () => {
     const [page] = await pagePictures(await writeLetter(letter, null, marks));
     expect(page.text).toContain('#set text(red) *a* $b$');
     expect(page.text.match(/Grace Hopper/g)!.length).toBeGreaterThanOrEqual(2);
-  });
-  it('names the organization once', () => {
-    expect(roleLines({ title: 'CTO, Provenant', org: 'Provenant' })).toEqual(['CTO, Provenant']);
-    expect(roleLines({ title: 'CTO', org: 'Provenant' })).toEqual(['CTO', 'Provenant']);
   });
 });
 
