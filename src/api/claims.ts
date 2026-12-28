@@ -677,7 +677,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     const verifiedClient = await getVerifiedClient(req);
     const verifiedClientIssuer = verifiedClient?.issuerUri ?? null;
     const attributionClientIssuer = signedInId ? null : verifiedClientIssuer;
-    const resolvedIssuerId = req.answering?.sawEmailCode ? serverDid() : userDid || attributionClientIssuer || null;
+    const resolvedIssuerId = req.answering?.sawEmailCode || req.asServer ? serverDid() : userDid || attributionClientIssuer || null;
     const resolvedIssuerIdType: 'DID' | 'URL' = resolvedIssuerId && resolvedIssuerId.startsWith('did:') ? 'DID' : 'URL';
     if (attributionClientIssuer) {
       console.log('Attributing claim to verified client issuer:', attributionClientIssuer);
@@ -689,7 +689,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
 
     // How the issuer proved who they are, as the server saw it.
     const LOGIN_VIAS: WitnessVia[] = ['google-oauth', 'github-oauth', 'linkedin-oauth', 'bluesky-oauth', 'password', 'ethereum-signature'];
-    const via: WitnessVia = req.answering?.sawEmailCode ? 'email-code' : signedInId
+    const via: WitnessVia = req.asServer ? 'server-key' : req.answering?.sawEmailCode ? 'email-code' : signedInId
       ? (LOGIN_VIAS.includes(req.user?.via as WitnessVia) ? (req.user!.via as WitnessVia) : 'none')
       : attributionClientIssuer ? 'client-key' : 'none';
 
@@ -769,7 +769,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     //  - anonymous: only a reply to an invite or to a trusted person's request.
     let holdReason: string | null = null;
     let signerIsTrusted = false;
-    if (signedInId) {
+    if (req.asServer) {
+      // Nothing to weigh: the route it came by is for this server alone.
+    } else if (signedInId) {
       const trust = await trustScore(signedInId);
       const aliases = await userIssuerAliases(signedInId);
       signerIsTrusted = trust.canWrite;
@@ -905,10 +907,10 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         proof = await signWitnessedClaim(
           claimData,
           {
-            actor: (!answering?.sawEmailCode && userDid) || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
+            actor: req.asServer ? serverDid() : (!answering?.sawEmailCode && userDid) || (attributionClientIssuer && verifiedClient ? `client:${verifiedClient.clientId}` : 'anonymous'),
             via: keptClientProof ? 'ethereum-signature' : via,
-            ...(answering?.addsTo && { signerOf: claimUri(answering.addsTo) }),
-            ...(answering && claimData.author && { typedName: claimData.author }),
+            ...(answering?.addsTo && !answering.vouches && { signerOf: claimUri(answering.addsTo) }),
+            ...(answering?.unsignedBy ? { unsignedBy: answering.unsignedBy } : answering && claimData.author && { typedName: claimData.author }),
             ...(answering?.evidence && { evidence: answering.evidence.map((file) => file.digestMultibase!) }),
             ...(corrects?.proof && { corrects: JSON.parse(corrects.proof).created }),
           },
@@ -950,6 +952,9 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         if (corrects) {
           await tx.edge.createMany({ data: edges });
           await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { name: created.claim, descrip: graphText(created) } });
+        }
+        if (corrects && answering?.takesOver) {
+          await tx.requestAnswer.update({ where: { claimId: created.id }, data: { signerKeyHash: answering.signerKeyHash } });
         }
         if (answering && !corrects) {
           await tx.requestAnswer.create({
@@ -1184,7 +1189,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
      }
      // A validation by the partner that sent a held claim, or by a trusted person, releases it.
      if (claim === 'VALIDATES') {
-       await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, !!signedInId).catch(console.error);
+       await releaseHeldClaim(subject, verifiedClient?.clientId ?? null, signerIsTrusted).catch(console.error);
      }
      // The signer of a held answer signed in, and has trust: they stand behind their own words.
      if (answering?.addsTo && answering.sawSignIn && signerIsTrusted) {
@@ -1275,7 +1280,7 @@ export async function deleteClaim(req: AuthRequest, res: Response): Promise<Resp
     // An answer sent without an account belongs to whoever holds its key.
     const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
     const ownAnswer = signerKeyHash
-      ? await prisma.requestAnswer.findFirst({ where: { claimId: id, addsTo: null, signerKeyHash } })
+      ? await prisma.requestAnswer.findFirst({ where: { claimId: id, signerKeyHash } })
       : null;
 
     if (!ownAnswer && (!claim.issuerId || !verifiedIssuers.includes(claim.issuerId))) {

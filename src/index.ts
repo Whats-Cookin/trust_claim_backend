@@ -169,6 +169,7 @@ app.post('/oauth/bind-invite', oidcApi.bindInvite);
 // reachable through the public front proxy. See src/lib/internalOnly.ts.
 app.get('/internal/oidc/clients', internalOnly, internalOidcApi.listClients);
 app.post('/internal/oidc/clients', internalOnly, internalOidcApi.createClient);
+app.post('/internal/claims', internalOnly, (req, res, next) => { requestViewsApi.prepareServerClaim(req as AuthRequest, res, next).catch(next); }, claimsApi.createClaim);
 app.patch('/internal/oidc/clients/:clientId', internalOnly, internalOidcApi.updateClient);
 app.post('/internal/oidc/clients/:clientId/rotate-secret', internalOnly, internalOidcApi.rotateSecret);
 app.delete('/internal/oidc/clients/:clientId', internalOnly, internalOidcApi.deleteClient);
@@ -271,9 +272,12 @@ for (const route of viewRoutes) {
 }
 app.get('/api/request-views/:route/:id?', viewDataLimit, failSafe(requestViewsApi.getPage));
 app.get('/api/testimonial-requests/:token/answers', answersLimit, failSafe(requestViewsApi.listAnswers));
+const vouchLimit = rateLimit({ name: 'vouch', max: 20, windowMs: HOUR });
 // A letter's file comes in only from the asker who holds the key, a few times an hour.
 const documentLimit = rateLimit({ name: 'letter-file', max: 20, windowMs: HOUR, key: (req) => req.params.token });
 const documentAddressLimit = rateLimit({ name: 'letter-file-address', max: 200, windowMs: HOUR });
+app.post('/api/testimonial-requests/:token/unsigned', optionalToken, answerLimit, failSafe(requestViewsApi.prepareUnsigned), claimsApi.createClaim);
+app.post('/api/claims/:id/vouch', optionalToken, vouchLimit, failSafe(requestViewsApi.prepareVouch), claimsApi.createClaim);
 app.put('/api/testimonial-requests/:token/document', documentAddressLimit, documentLimit, failSafe(lettersApi.checkAsker), lettersApi.readFile, failSafe(lettersApi.putDocument));
 app.delete('/api/testimonial-requests/:token/document', documentLimit, failSafe(lettersApi.removeDocument));
 app.get('/api/testimonial-requests/:token/document.pdf', pictureLimit, failSafe(lettersApi.getDocument));

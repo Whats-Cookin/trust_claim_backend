@@ -26,6 +26,8 @@ interface LetterMeta {
   signature: 'drawn' | 'typed' | 'before';
   /** The drawn name. */
   ink: string | null;
+  /** Hash of the PDF as it came, before the code went on it. */
+  original?: string;
   /** Null: the letter came as a PDF. */
   sheet: Sheet | null;
 }
@@ -109,7 +111,7 @@ export async function makeLetter(sent: any, said: Said, about: { address: string
   const { url, digest } = await store(pdf, 'letters/signed', filename, 'application/pdf');
   pagesOf(url, pdf).catch(console.error); // ready by the time someone looks
   const ink = signature === 'drawn' ? await part(inkData, 'name.png') : null;
-  const metadata: LetterMeta = { type: 'letter', contentType: 'application/pdf', filename, signature, ink, sheet };
+  const metadata: LetterMeta = { type: 'letter', contentType: 'application/pdf', filename, signature, ink, sheet, ...(sent.file !== undefined && { original: sent.file }) };
   return { url, digestMultibase: digest, metadata: metadata as unknown as Prisma.InputJsonValue, effectiveDate: now, owner: '', signature: digest };
 }
 

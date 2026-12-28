@@ -13,6 +13,8 @@ export interface AuthRequest extends Request {
   };
   /** Set by our own route handlers when the claim answers a request link. */
   answering?: Answering;
+  /** Set by the internal route alone: this server makes the claim itself. */
+  asServer?: boolean;
 }
 
 // Simple JWT verification middleware
