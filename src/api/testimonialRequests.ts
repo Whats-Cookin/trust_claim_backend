@@ -330,6 +330,18 @@ export function spaShell(): string | null {
   }
 }
 
+/**
+ * Every other page of this SPA is served by nginx. A page that comes from here is the same app,
+ * so it gets nginx's headers, not helmet's, which are for the API: its content policy blocks the
+ * app's fonts and recorded video, and the other two break Google sign-in, which has to see which
+ * site is asking and to answer it from a popup.
+ */
+export function appPageHeaders(res: Response): void {
+  res.removeHeader('Content-Security-Policy');
+  res.removeHeader('Cross-Origin-Opener-Policy');
+  res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+}
+
 // GET /t/:token — serves the app shell with this invite's preview tags baked in.
 // Chat apps render the card from the raw HTML and never run the SPA, so the
 // invite has to be in the markup or the preview falls back to a bare app title.
@@ -411,10 +423,7 @@ export async function renderInvitePage(req: Request, res: Response): Promise<any
     .replace('</head>', `${head}</head>`)
     .replace(/(<div id="root"[^>]*>)/i, `$1${firstPaint}`);
 
-  // Every other page of this SPA is served by nginx with no CSP. This route
-  // returns the same app from Express, so helmet's API-oriented policy would
-  // otherwise block its fonts, Google sign-in and recorded video.
-  res.removeHeader('Content-Security-Policy');
+  appPageHeaders(res);
   res.set('Cache-Control', 'no-store');
   res.type('html').send(html);
 }

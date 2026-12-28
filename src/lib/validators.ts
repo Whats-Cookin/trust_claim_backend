@@ -26,7 +26,9 @@ export function isValidUri(uri: string): boolean {
   
   try {
     // Use URL constructor for http/https URLs
-    if (uri.startsWith('http://') || uri.startsWith('https://')) {
+    if (/^https?:/i.test(uri)) {
+      // new URL() quietly repairs "http:/host", so the slashes are checked here.
+      if (!/^https?:\/\//i.test(uri)) return false;
       new URL(uri);
       return true;
     }

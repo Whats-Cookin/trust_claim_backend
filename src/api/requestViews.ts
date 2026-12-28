@@ -19,7 +19,7 @@ import { userIssuerDid } from '../lib/userIdentity';
 import { getBaseUrl } from '../lib/validators';
 import { webLink } from '../lib/webLink';
 import { RequestView, viewNamed } from '../views';
-import { hashInviteToken, spaShell } from './testimonialRequests';
+import { appPageHeaders, hashInviteToken, spaShell } from './testimonialRequests';
 
 const MAX_WORDS = 5000;
 const isPieceId = (id: string) => /^\d{1,9}$/.test(id);
@@ -145,8 +145,7 @@ export function renderPage(view: RequestView) {
       .replace('</head>', () => `${head}\n  </head>`)
       .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 
-    // The same app nginx serves without a policy; helmet's is for the API (see renderInvitePage).
-    res.removeHeader('Content-Security-Policy');
+    appPageHeaders(res);
     res.set('Cache-Control', 'no-store');
     return res.status(page.page === 'gone' ? 404 : 200).type('html').send(html);
   };

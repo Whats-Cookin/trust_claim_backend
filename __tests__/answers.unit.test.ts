@@ -16,7 +16,8 @@ const authorize = jest.fn();
 jest.mock('../src/services/atprotoOAuth', () => ({ AtprotoOAuth: { authorize } }));
 
 import { atprotoAuthorize } from '../src/api/authApi';
-import { createClaim } from '../src/api/claims';
+import { createClaim, deleteClaim } from '../src/api/claims';
+import { appPageHeaders } from '../src/api/testimonialRequests';
 import { signWitnessedClaim } from '../src/lib/claimSigning';
 import { signerUri } from '../src/lib/requests';
 
@@ -56,6 +57,34 @@ describe('an answer', () => {
     if (!named) return expect(db.node.upsert).not.toHaveBeenCalled();
     const signer = { name: 'Grace Hopper', entType: 'PERSON' };
     expect(db.node.upsert).toHaveBeenCalledWith({ where: { nodeUri: signerUri(77) }, update: signer, create: { nodeUri: signerUri(77), descrip: '', ...signer } });
+  });
+});
+
+describe('deleting an answer', () => {
+  it('takes what its signer added, and their name in the graph', async () => {
+    db.claim.findUnique = jest.fn(async () => ({ id: 77, issuerId: null }));
+    db.claim.delete = jest.fn();
+    db.claim.deleteMany = jest.fn();
+    db.edge = { deleteMany: jest.fn(async () => ({ count: 0 })) };
+    db.node.deleteMany = jest.fn();
+    db.requestAnswer.findFirst = jest.fn(async () => ({ claimId: 77 }));
+    db.requestAnswer.findMany = jest.fn(async () => [{ claimId: 77 }, { claimId: 78 }]);
+    db.requestAnswer.deleteMany = jest.fn();
+    db.$transaction.mockImplementation((work: any) => Promise.all(work));
+    const res = reply();
+    await deleteClaim({ params: { id: '77' }, headers: { 'x-lt-request-key': 'k'.repeat(24) } } as any, res);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, deletedClaimId: 77 }));
+    expect(db.claim.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [77, 78] } } });
+    // Only the address made for this answer, and only when nothing else in the graph points at it.
+    expect(db.node.deleteMany).toHaveBeenCalledWith({ where: { nodeUri: signerUri(77), edgesTo: { none: {} }, edgesFrom: { none: {} } } });
+  });
+});
+
+describe('a page of the app served from here', () => {
+  it('lets Google sign-in see the site and answer it', () => {
+    const headers = new Map([['Content-Security-Policy', 'x'], ['Cross-Origin-Opener-Policy', 'same-origin'], ['Referrer-Policy', 'no-referrer']]);
+    appPageHeaders({ removeHeader: (name: string) => headers.delete(name), set: (name: string, value: string) => headers.set(name, value) } as any);
+    expect([...headers]).toEqual([['Referrer-Policy', 'strict-origin-when-cross-origin']]);
   });
 });
 
