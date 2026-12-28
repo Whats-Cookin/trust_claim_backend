@@ -20,11 +20,13 @@
 }
 
 // The code, with the address it opens for people who have the letter on paper.
-#let code(d, when: "") = align(end, {
+// who: the signer, when the letter prints their name another way.
+#let code(d, when: "", who: "") = align(end, {
   set text(font: ui, size: 6pt, fill: gray)
   set par(leading: 0.45em)
   link(d.address, image("/qr.svg", width: 72pt, alt: d.address))
   v(4pt, weak: true)
+  if who != "" { who; linebreak() }
   if when != "" { [Signed #when]; linebreak() }
   d.address.replace(regex("^https?://"), "")
 })

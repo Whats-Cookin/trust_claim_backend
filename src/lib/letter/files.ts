@@ -298,9 +298,14 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
   const seen = page.getRotation().angle % 360 === 0 ? await Seen.of(pdf, last) : null;
   const [left, right] = seen?.sides() ?? [72, 72];
 
+  const text = seen && !by.signed ? await withPdf(pdf, (d) => d.getPage(last).getText()) : '';
+  const gap = seen && nameIsOn(text, by.name) ? signingGap(seen.lines(), box.width) : null;
+  // Word for word, or a middle name was added since.
+  const printed = text.replace(/\s+/g, ' ').includes(by.name);
+
   const files = { 'ink.png': marks.ink, 'qr.svg': Buffer.from(marks.qr) };
   const strip = async (shows: 'all' | 'code' | 'ink', width: number) => {
-    const { pdf: made } = typeset('stamp', { shows, width, name: by.name, when: by.signed ? '' : by.when, role: [], ink: !!marks.ink, address: marks.address }, files);
+    const { pdf: made } = typeset('stamp', { shows, width, name: by.name, who: gap && !printed ? by.name : '', when: by.signed ? '' : by.when, role: [], ink: !!marks.ink, address: marks.address }, files);
     return (await doc.embedPdf(made))[0];
   };
   type Strip = Awaited<ReturnType<typeof strip>>;
@@ -313,8 +318,6 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
     extra.drawPage(what, { x: box.width - right - what.width, y: box.height - 72 - what.height });
   };
 
-  const text = seen && !by.signed ? await withPdf(pdf, (d) => d.getPage(last).getText()) : '';
-  const gap = seen && nameIsOn(text, by.name) ? signingGap(seen.lines(), box.width) : null;
   if (gap || by.signed) {
     if (gap) {
       const ink = await strip('ink', 0);

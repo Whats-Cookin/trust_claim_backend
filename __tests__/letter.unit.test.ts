@@ -39,7 +39,9 @@ describe('signing a PDF', () => {
     const file = Buffer.from(await doc.save());
     const words = async (name: string) => (await pagePictures(await signPdf(file, { ...by, name }, marks)))[0].text;
     // The script on top of it, and the name as it was printed.
-    expect((await words('Grace B. Hopper')).match(/Hopper/g)).toHaveLength(2);
+    expect((await words('Grace Hopper')).match(/Hopper/g)).toHaveLength(2);
+    // A name that is printed another way stands beside the date as well.
+    expect((await words('Grace B. Hopper')).match(/Grace B. Hopper/g)).toHaveLength(2);
     expect(await words('Grace B. Hopper')).toContain('Signed 28 December 2026');
     // Somebody else's name goes under it, in full.
     expect((await words('Ada Lovelace')).match(/Lovelace/g)).toHaveLength(2);

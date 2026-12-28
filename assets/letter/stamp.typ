@@ -7,4 +7,4 @@
 #set text(font: prose, size: 11pt, fill: rgb("#1a1a1a"), hyphenate: false)
 #set par(leading: 0.6em)
 
-#if d.shows == "all" { closing(d, when: d.when) } else if d.shows == "ink" { signature(d) } else { code(d, when: d.when) }
+#if d.shows == "all" { closing(d, when: d.when) } else if d.shows == "ink" { signature(d) } else { code(d, when: d.when, who: d.who) }
