@@ -112,6 +112,8 @@ A claim is private when its signer says so as they make it: `"exposure": "PRIVAT
 answer to a request link. It stays private, and a public claim can't become private: it has gone out by then.
 
 - Everyone sees that it is there, greyed out, and the public nodes it connects. Nothing else about it.
+  Those are the nodes that were public when it was signed: anyone can make a page of an address, and trying one
+  must not show what a claim is about. A node that became public later has one grey mark, without a number.
 - Its signer reads it in full: signed in, or with the key they signed with (`x-lt-request-key`).
 - It is in no feed, count, score or picture, and never goes to Bluesky or the graph pipeline.
 - Its files are kept in `LT_PRIVATE_FILES`. A video for it is uploaded with `exposure=PRIVATE` too.
@@ -119,9 +121,16 @@ answer to a request link. It stays private, and a public claim can't become priv
 A node is private when its row says so: `UPDATE "Node" SET exposure = 'PRIVATE' WHERE id = ...`. It is greyed out in
 the graph and wherever a claim names it.
 
+- Its name and address are left out of the words of those claims, and searching their words doesn't find them.
+- A letter to it or from it opens for who wrote it and who asked for it. Everyone else sees the words.
+- A credential about it is gone from the lists, and its record on Bluesky is not linked from here.
+- An account's node goes with the DID it signs with and the files it uploaded.
+- Looking up its address finds what an address nobody wrote finds. Whoever makes a public claim about it sees it greyed.
+
 `src/lib/shown.ts` has the rules, and `src/lib/prisma.ts` puts them on the only database client, so every read is under
 them. `src/lib/exposure.ts` decides who sees more. `npm run test:private` saves private claims in the dev database, asks
-every GET route the app has for what is in them, and takes them away again.
+every GET route the app has for what is in them, tries the ways around it, and takes them away again. It runs the
+graph pipeline too, from `../trust-claim-data-pipeline` or `LT_PIPELINE_DIR`.
 
 ## Run the application locally
 
