@@ -18,9 +18,9 @@ jest.mock('../src/services/atprotoOAuth', () => ({ AtprotoOAuth: { authorize } }
 
 import { atprotoAuthorize } from '../src/api/authApi';
 import { createClaim } from '../src/api/claims';
-import { prepareAnswer } from '../src/api/requestViews';
+import { changeRequest, prepareAnswer, prepareCorrection } from '../src/api/requestViews';
 import { signWitnessedClaim } from '../src/lib/claimSigning';
-import { signerUri } from '../src/lib/requests';
+import { keyHash, signerUri } from '../src/lib/requests';
 
 const reply = () => {
   const res: any = { json: jest.fn() };
@@ -78,6 +78,103 @@ describe('what an answer is saved as', () => {
     ['testimonial-nonprofit', { stars: 5 }, { claim: 'ENDORSES' }],
     ['endorsement', { stars: 5 }, { claim: 'ENDORSES' }],
   ])('%s with %o', async (view, sent, claim) => expect(await saved(view, sent)).toEqual(claim));
+});
+
+describe('an answer its signer corrects', () => {
+  const was = { id: 77, subject: 'https://example.org/ada', claim: 'rated', statement: 'She shiped it', stars: 4, author: 'Grace Hoper', issuerId: null, claimAddress: null, sourceURI: signerUri(77), proof: '{"created":"2026-12-27T10:00:00.000Z"}' };
+  const edge = { id: 5, startNodeId: 1, endNodeId: 2, label: 'subject', claimId: 77 };
+  const correct = async (sent: object, { hold = 'asker-without-trust' as string | null, responses = 0, holdsKey = true } = {}) => {
+    jest.clearAllMocks();
+    const answer = { claimId: 77, requestId: 1, addsTo: null, signerKeyHash: 'k' };
+    db.requestAnswer.findFirst.mockResolvedValue(holdsKey ? answer : null);
+    db.testimonialRequest.findUnique.mockResolvedValue({ id: 1, view: 'testimonial', subjectName: 'Ada' });
+    db.claim.findUnique = jest.fn(async () => was);
+    db.claim.count = jest.fn(async () => responses);
+    db.claim.delete = jest.fn();
+    db.image = { findMany: jest.fn(async () => []) };
+    db.edge = { findMany: jest.fn(async () => [edge]), deleteMany: jest.fn(async () => ({ count: 1 })), createMany: jest.fn() };
+    db.node.updateMany = jest.fn();
+    db.uriEntity = { updateMany: jest.fn(), findUnique: jest.fn(async () => ({ name: 'x' })) };
+    db.node.findFirst = jest.fn(async () => null);
+    db.node.findUnique.mockResolvedValue({ name: 'Grace Hoper' });
+    db.$queryRaw.mockResolvedValue(hold ? [{ reason: hold }] : []);
+    const req: any = { params: { id: '77' }, headers: { 'x-lt-request-key': 'k'.repeat(32) }, body: sent };
+    const res = reply();
+    const next = jest.fn();
+    await prepareCorrection(req, res, next);
+    if (next.mock.calls.length) await createClaim(req, res);
+    return res;
+  };
+  const status = (res: any) => res.status.mock.calls[0]?.[0];
+
+  it('is signed again in the place of the one that was there, at the same address', async () => {
+    const res = await correct({ words: 'She shipped it', name: 'Grace Hopper', stars: 5 });
+    expect(status(res)).toBe(200);
+    const [[signed, witness]] = (signWitnessedClaim as jest.Mock).mock.calls;
+    const [[{ data }]] = db.claim.create.mock.calls;
+    expect(signed).toMatchObject({ subject: was.subject, sourceURI: was.sourceURI, claim: 'rated', statement: 'She shipped it', stars: 5, score: 1, author: 'Grace Hopper' });
+    expect(data).toMatchObject({ ...signed, id: 77, proof: '{}' });
+    expect(witness).toMatchObject({ typedName: 'Grace Hopper', corrects: '2026-12-27T10:00:00.000Z' });
+    expect(db.claim.delete.mock.invocationCallOrder[0]).toBeLessThan(db.claim.create.mock.invocationCallOrder[0]);
+    expect(db.requestAnswer.create).not.toHaveBeenCalled();
+  });
+  it('keeps its place in the graph, with the new words and name', async () => {
+    await correct({ words: 'She shipped it', name: 'Grace Hopper', stars: 5 });
+    expect(db.edge.createMany).toHaveBeenCalledWith({ data: [edge] });
+    expect(db.node.updateMany).toHaveBeenCalledWith({ where: { claimId: 77, entType: 'CLAIM' }, data: { name: 'rated', descrip: '5 out of 5\nShe shipped it' } });
+    expect(db.node.upsert.mock.calls[0][0].update.name).toBe('Grace Hopper');
+  });
+  it('is the view’s own claim once its stars are taken back', async () => {
+    await correct({ words: 'She shipped it', name: 'Grace Hopper' });
+    expect(db.claim.create.mock.calls[0][0].data).toMatchObject({ claim: 'ENDORSES', stars: null, score: null });
+  });
+  it.each([
+    ['held stays held', 'asker-without-trust', 1],
+    ['shown stays shown', null, 0],
+  ])('%s', async (_, hold, holds) => {
+    await correct({ words: 'She shipped it', name: 'Grace Hopper' }, { hold });
+    expect(db.$executeRaw).toHaveBeenCalledTimes(holds);
+  });
+  it.each([
+    ['somebody else', 403, {}, { holdsKey: false }],
+    ['nothing left to say', 400, { words: ' ' }, {}],
+    ['words others have responded to', 409, {}, { responses: 1 }],
+  ])('is refused: %s', async (_, code, sent, over) => {
+    expect(status(await correct({ words: 'She shipped it', name: 'Grace Hopper', ...sent }, over))).toBe(code);
+    expect(db.claim.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('an asker who puts their name or link right', () => {
+  const hash = keyHash('a'.repeat(32));
+  const request = { id: 1, view: 'endorsement', subjectUri: 'https://example.org/adda', subjectName: 'Adda', ownerKeyHash: hash, expiresAt: null };
+  const change = async (key: string, count = 1) => {
+    db.testimonialRequest.findUnique.mockResolvedValue(request);
+    db.testimonialRequest.updateMany = jest.fn(async () => ({ count }));
+    const res = reply();
+    await changeRequest({ params: { token: 'abc123' }, headers: { 'x-lt-request-key': key }, body: { name: 'Ada', link: 'https://www.linkedin.com/in/ada' } } as any, res);
+    return res;
+  };
+  it('keeps the link they sent', async () => {
+    const res = await change('a'.repeat(32));
+    expect(db.testimonialRequest.updateMany).toHaveBeenCalledWith({
+      where: { id: 1, answers: { none: {} } },
+      data: { subjectName: 'Ada', requesterName: 'Ada', subjectUri: 'https://www.linkedin.com/in/ada/' },
+    });
+    expect(res.json).toHaveBeenCalledWith({ name: 'Ada', link: 'https://www.linkedin.com/in/ada/' });
+  });
+  it('is turned away once there is an answer, or without the key', async () => {
+    expect((await change('a'.repeat(32), 0)).status).toHaveBeenCalledWith(409);
+    expect((await change('b'.repeat(32))).status).toHaveBeenCalledWith(404);
+  });
+  it('gets no signature from someone who was shown the link as it was', async () => {
+    db.requestAnswer.findFirst.mockResolvedValue(null);
+    db.testimonialRequest.findUnique.mockResolvedValue({ ...request, subjectUri: 'https://example.org/ada' });
+    const [res, next] = [reply(), jest.fn()];
+    await prepareAnswer({ params: { token: 'abc123' }, headers: { 'x-lt-request-key': 'k'.repeat(32) }, body: { words: 'x', name: 'Grace', about: 'https://example.org/adda' } } as any, res, next);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+  });
 });
 
 describe('starting a Bluesky sign-in', () => {

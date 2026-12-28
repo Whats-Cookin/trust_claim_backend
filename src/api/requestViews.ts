@@ -14,12 +14,12 @@ import { attachDrawnName, attachVideo, inkPicture, isOwnMediaUrl, isVideo, video
 import { additionsTo, EMAIL_CLAIM, loadPiece, Piece, SIGN_INS } from '../lib/piece';
 import { askPost, piecePicture, piecePost, requestPost } from '../lib/pieceImage';
 import { qrSvg } from '../lib/qr';
-import { holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName } from '../lib/requests';
+import { claimUri, holdForAnswer, KEY_HEADER, keyHash, shortLink, signerUri, typedName } from '../lib/requests';
 import { userIssuerDid } from '../lib/userIdentity';
 import { getBaseUrl } from '../lib/validators';
 import { webLink } from '../lib/webLink';
 import { quoted, RATED, RequestView, viewNamed } from '../views';
-import { hashInviteToken, spaShell } from './testimonialRequests';
+import { hashInviteToken, readAsker, spaShell } from './testimonialRequests';
 
 const MAX_WORDS = 5000;
 const isPieceId = (id: string) => /^\d{1,9}$/.test(id);
@@ -173,7 +173,7 @@ export function renderPost(view: RequestView) {
   return async (req: Request, res: Response): Promise<any> => {
     const page = await pageFor(view, req.params.id);
     if (page.page === 'gone') return res.status(404).json({ error: 'Not found' });
-    const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}` : `post:${page.piece.id}:${page.piece.version}`;
+    const key = page.page === 'ask' ? `ask:${view.route}` : page.page === 'request' ? `request:${page.token}:${page.name}` : `post:${page.piece.id}:${page.piece.version}`;
     const picture = await once(key, () =>
       page.page === 'ask' ? askPost(view, page.example)
         : page.page === 'request' ? requestPost(named(view.words.asked, page.name), view.look)
@@ -223,6 +223,42 @@ export async function listAnswers(req: Request, res: Response): Promise<any> {
   return res.set('Cache-Control', 'no-store').json({ answers });
 }
 
+// PUT /api/testimonial-requests/:token { name, link } : whoever holds the asker's key puts their
+// name or link right, and the link they sent stays the same. An answer is signed about the link it
+// was asked for, so after the first one the request stands.
+export async function changeRequest(req: Request, res: Response): Promise<any> {
+  const request = await requestFor(req.params.token);
+  const view = viewNamed(request?.view);
+  const key = keyHash(req.headers[KEY_HEADER]);
+  if (!request || !view || !key || request.ownerKeyHash !== key) return res.status(404).json({ error: 'Not found' });
+  const asker = await readAsker(view, req.body);
+  if ('error' in asker) return res.status(400).json(asker);
+  const { count } = await prisma.testimonialRequest.updateMany({
+    where: { id: request.id, answers: { none: {} } },
+    data: { subjectName: asker.name, requesterName: asker.name, subjectUri: asker.link },
+  });
+  return count ? res.json(asker) : res.status(409).json({ error: 'Someone has already answered' });
+}
+
+/** What a signer sent, as the body of the view's claim, or what is wrong and in which box. */
+function readAnswer(view: RequestView, sent: any, hasVideo: boolean) {
+  const statement = typeof sent?.words === 'string' ? sent.words.trim() : '';
+  if (!statement && !hasVideo) return { field: 'words', error: 'Write a few words or record a video' };
+  if (statement.length > MAX_WORDS) return { field: 'words', error: `Up to ${MAX_WORDS} letters` };
+  const author = typedName(sent?.name);
+  if (!author) return { field: 'name', error: 'Write your name' };
+  const given = view.stars && [1, 2, 3, 4, 5].includes(sent.stars) ? (sent.stars as number) : null;
+  return {
+    claim: given ? RATED : view.claim,
+    statement: statement || undefined,
+    howKnown: 'FIRST_HAND',
+    author,
+    ...(given && { stars: given, score: (given - 2.5) / 2.5 }), // field-reference.md: score from stars
+  };
+}
+/** Names for the graph, from an asker with trust. */
+const graphNames = (hold: string | null, author: string, subjectName: string | null | undefined) => !hold && { name: author, subjectName };
+
 // POST /api/testimonial-requests/:token/answers : turns what a person wrote into the view's
 // claim. createClaim, next in line, signs and saves it like every other claim.
 export async function prepareAnswer(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
@@ -231,7 +267,7 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   if (!request || !view) return res.status(404).json({ error: 'This link isn’t working. Ask for a new one.' });
   if (isExpired(request)) return res.status(410).json({ error: 'This link has expired. Ask for a new one.' });
 
-  const { words, name, videoUrl, stars } = req.body || {};
+  const { videoUrl, about } = req.body || {};
   const signerKeyHash = keyHash(req.headers[KEY_HEADER]);
   if (!signerKeyHash) return res.status(400).json({ error: 'A key is required' });
 
@@ -239,26 +275,21 @@ export async function prepareAnswer(req: AuthRequest, res: Response, next: NextF
   const saved = await prisma.requestAnswer.findFirst({ where: { signerKeyHash, addsTo: null } });
   if (saved) return res.json({ success: true, claim: { id: saved.claimId } });
 
-  const statement = typeof words === 'string' ? words.trim() : '';
+  // They signed what their page showed; the asker may have put their link right since.
+  if (about !== undefined && about !== request.subjectUri) {
+    return res.status(409).json({ changed: true, error: 'The link above has changed. Check it, then sign.' });
+  }
   const video = typeof videoUrl === 'string' && isOwnMediaUrl(videoUrl) ? videoUrl : null;
-  if (!statement && !video) return res.status(400).json({ field: 'words', error: 'Write a few words or record a video' });
-  if (statement.length > MAX_WORDS) return res.status(400).json({ field: 'words', error: `Up to ${MAX_WORDS} letters` });
-  const author = typedName(name);
-  if (!author) return res.status(400).json({ field: 'name', error: 'Write your name' });
+  const said = readAnswer(view, req.body, !!video);
+  if ('error' in said) return res.status(400).json(said);
 
-  const given = view.stars && [1, 2, 3, 4, 5].includes(stars) ? (stars as number) : null;
   const hold = await holdForAnswer(request);
   req.answering = { requestId: request.id, signerKeyHash, hold };
   req.body = {
     subject: request.subjectUri,
-    claim: given ? RATED : view.claim,
-    statement: statement || undefined,
-    howKnown: 'FIRST_HAND',
-    author,
-    // Names for the graph, from an asker with trust.
-    ...(!hold && { name: author, subjectName: request.subjectName }),
+    ...said,
+    ...graphNames(hold, said.author, request.subjectName),
     ...(video && { videoUrl: video }),
-    ...(given && { stars: given, score: (given - 2.5) / 2.5 }), // field-reference.md: score from stars
   };
   return next();
 }
@@ -272,6 +303,46 @@ async function ownAnswer(req: Request) {
   return claim ? { answer, claim } : null;
 }
 const NOT_SIGNER = 'Only the person who signed this can add to it';
+
+/** Why a claim is held out of public listings, or null. */
+async function holdOn(claimId: number): Promise<string | null> {
+  const [held] = await prisma.$queryRaw<{ reason: string }[]>`SELECT reason FROM claim_holds WHERE claim_id = ${claimId}`;
+  return held?.reason ?? null;
+}
+
+// POST /api/claims/:id/correction { words, name, stars } : a signer puts their own answer right.
+// A claim is never changed under its signature: the one that was there goes, and the corrected
+// one is signed in its place, at the same address (LinkedClaims spec: a signer may change or
+// revoke a claim). What others have since said about it, they said about the words as they were,
+// so from then on those stand.
+export async function prepareCorrection(req: AuthRequest, res: Response, next: NextFunction): Promise<any> {
+  const own = await ownAnswer(req);
+  if (!own) return res.status(403).json({ error: 'Only the person who signed this can change it' });
+  const { answer, claim } = own;
+  const [request, media, hold, responses] = await Promise.all([
+    prisma.testimonialRequest.findUnique({ where: { id: answer!.requestId } }),
+    prisma.image.findMany({ where: { claimId: claim.id } }),
+    holdOn(claim.id),
+    prisma.claim.count({ where: { subject: { in: addressesOf(claim) } } }),
+  ]);
+  const view = viewNamed(request?.view);
+  if (!view) return res.status(404).json({ error: 'Not found' });
+  if (responses) return res.status(409).json({ error: 'Someone has responded to these words, so they can’t change.' });
+  const said = readAnswer(view, req.body, media.some(isVideo));
+  if ('error' in said) return res.status(400).json(said);
+
+  req.answering = { requestId: answer!.requestId, signerKeyHash: answer!.signerKeyHash, hold, corrects: claim };
+  req.body = {
+    subject: claim.subject,
+    sourceURI: claim.sourceURI ?? signerUri(claim.id),
+    ...said,
+    ...graphNames(hold, said.author, request!.subjectName),
+  };
+  return next();
+}
+/** Every address other claims use for this one. */
+const addressesOf = ({ id, claimAddress }: { id: number; claimAddress: string | null }): string[] =>
+  [claimUri(id), `${getBaseUrl()}/api/claim/${id}`, `${getBaseUrl()}/api/claims/${id}`, claimAddress ?? ''].filter(Boolean);
 
 // POST /api/claims/:id/email-code { email } : sends a signer a code. The address goes to the
 // mail server and nowhere else.
@@ -292,7 +363,7 @@ export async function sendEmailCode(req: Request, res: Response): Promise<any> {
 }
 
 // POST /api/claims/:id/additions : what a signer adds to their answer after sending. The answer
-// itself is signed and never changes.
+// itself is signed and stays as it is.
 //   { videoUrl }     evidence on the claim
 //   { drawnName }    evidence on the claim: their name in their own hand, as an SVG path
 //   { link }         a claim by the signer: this link is me
@@ -345,12 +416,11 @@ export async function prepareAddition(req: AuthRequest, res: Response, next: Nex
     return res.status(409).json({ error: email !== undefined ? 'An email is already on it' : 'A link is already on it' });
   }
 
-  const held = await prisma.$queryRaw<unknown[]>`SELECT 1 FROM claim_holds WHERE claim_id = ${claim.id}`;
   req.answering = {
     requestId: answer!.requestId,
     signerKeyHash: answer!.signerKeyHash,
     addsTo: claim.id,
-    hold: held.length ? 'added-to-held-answer' : null,
+    hold: (await holdOn(claim.id)) ? 'added-to-held-answer' : null,
     sawSignIn: !!signIn,
     sawEmailCode: email !== undefined,
   };

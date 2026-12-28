@@ -120,13 +120,21 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
   }
 }
 
+/** The name and the link a person asks with, or what is wrong and in which box. */
+export async function readAsker(view: RequestView, sent: any): Promise<{ name: string; link: string } | { field: string; error: string }> {
+  const name = typedName(sent?.name);
+  if (!name) return { field: 'name', error: 'Enter a name' };
+  const link = await webLink(sent?.link);
+  if (!link) return { field: 'link', error: view.words.linkWrong };
+  return { name, link };
+}
+
 // A view's request: a name and one link. The reply carries the link to send and the key
 // that brings the person back to their answers; only their hashes are kept.
 async function createViewRequest(view: RequestView, userId: number | null, clientUri: string | null, req: Request, res: Response): Promise<any> {
-  const name = typedName(req.body?.name);
-  if (!name) return res.status(400).json({ field: 'name', error: 'Enter a name' });
-  const link = await webLink(req.body?.link);
-  if (!link) return res.status(400).json({ field: 'link', error: view.words.linkWrong });
+  const asker = await readAsker(view, req.body);
+  if ('error' in asker) return res.status(400).json(asker);
+  const { name, link } = asker;
 
   const key = makeKey();
   for (let attempt = 0; attempt < 5; attempt++) {

@@ -941,7 +941,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
         }
         if (corrects) {
           await tx.edge.createMany({ data: edges });
-          await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { descrip: graphText(created) } });
+          await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { name: created.claim, descrip: graphText(created) } });
         }
         if (answering && !corrects) {
           await tx.requestAnswer.create({

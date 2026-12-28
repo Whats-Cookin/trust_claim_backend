@@ -271,6 +271,8 @@ for (const route of viewRoutes) {
 app.get('/api/request-views/:route/:id?', viewDataLimit, failSafe(requestViewsApi.getPage));
 app.get('/api/testimonial-requests/:token/answers', answersLimit, failSafe(requestViewsApi.listAnswers));
 app.post('/api/testimonial-requests/:token/answers', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAnswer), claimsApi.createClaim);
+app.put('/api/testimonial-requests/:token', inviteWriteLimit, failSafe(requestViewsApi.changeRequest));
+app.post('/api/claims/:id/correction', optionalToken, answerLimit, failSafe(requestViewsApi.prepareCorrection), claimsApi.createClaim);
 app.post('/api/claims/:id/additions', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAddition), claimsApi.createClaim);
 app.post('/api/claims/:id/email-code', emailCodeLimit, failSafe(requestViewsApi.sendEmailCode));
 app.get('/api/claims/:id/picture.png', pictureLimit, failSafe(requestViewsApi.getPicture));
