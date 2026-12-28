@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { heldClaimIds } from '../lib/claimHolds';
 
 /**
  * Helper function to check if CLAIM nodes are attested.
@@ -95,7 +96,8 @@ export async function getGraph(req: Request, res: Response): Promise<Response | 
           { subject: uri },
           { object: uri },
           { sourceURI: uri }
-        ]
+        ],
+        id: { notIn: await heldClaimIds() }
       },
       take: 10
     });

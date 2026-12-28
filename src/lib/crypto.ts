@@ -22,7 +22,8 @@ export function initializeServerKeys() {
     // For now, generate new keys if not exists
     if (process.env.SERVER_PRIVATE_KEY && process.env.SERVER_PUBLIC_KEY) {
       serverKeyPair = {
-        publicKey: process.env.SERVER_PUBLIC_KEY,
+        // One line in .env; a verifier needs the PEM with its line breaks.
+        publicKey: process.env.SERVER_PUBLIC_KEY.replace(/\\n/g, '\n'),
         privateKey: process.env.SERVER_PRIVATE_KEY,
         keyId: `${process.env.BASE_URL || 'https://linkedtrust.us'}/keys/server-key-1`
       };

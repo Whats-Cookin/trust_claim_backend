@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { heldClaimIds } from '../lib/claimHolds';
 
 // Interface for normalized subject data in reports
 interface ReportSubject {
@@ -152,7 +153,7 @@ export async function getClaimReport(req: Request, res: Response): Promise<Respo
     const relatedClaimsData = await prisma.claim.findMany({
       where: { 
         subject: claim.subject,
-        id: { not: claimIdNum }
+        id: { notIn: [claimIdNum, ...(await heldClaimIds())] }
       },
       orderBy: { effectiveDate: 'desc' },
       take: 10

@@ -1,5 +1,6 @@
 import { Request, Response, RequestHandler } from 'express';
 import { prisma } from '../lib/prisma';
+import { heldClaimIds } from '../lib/claimHolds';
 import { AuthRequest } from '../lib/auth';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 import multer from 'multer';
@@ -158,6 +159,7 @@ export async function getClaimsV3(req: Request, res: Response) {
     if (object) where.object = object as string;
     if (claimType) where.claim = claimType as string;
     if (issuer_id) where.issuerId = issuer_id as string;
+    where.id = { notIn: await heldClaimIds() };
     
     // Get claims
     const claims = await prisma.claim.findMany({
