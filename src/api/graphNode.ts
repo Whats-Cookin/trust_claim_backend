@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { heldClaimIds, shownEdges } from '../lib/claimHolds';
 import { boundedLimit, boundedPage } from '../lib/paging';
+import { signerUri } from '../lib/requests';
 
 /**
  * Helper function to check if a CLAIM node is attested (referenced as object of another claim).
@@ -179,6 +180,7 @@ export async function searchNodes(req: Request, res: Response): Promise<Response
     }
 
     const searchTerm = decodeURIComponent(search.toString());
+    const held = await heldClaimIds();
     
     const where: Prisma.NodeWhereInput = {
       OR: [
@@ -186,7 +188,9 @@ export async function searchNodes(req: Request, res: Response): Promise<Response
         { descrip: { contains: searchTerm, mode: 'insensitive' } },
         { nodeUri: { contains: searchTerm, mode: 'insensitive' } },
       ],
-      AND: { OR: [{ claimId: null }, { claimId: { notIn: await heldClaimIds() } }] },
+      AND: { OR: [{ claimId: null }, { claimId: { notIn: held } }] },
+      // Who signed a held claim stays out with it.
+      nodeUri: { notIn: held.map(signerUri) },
     };
     const nodes = await prisma.node.findMany({
       skip: (boundedPage(page) - 1) * boundedLimit(limit),

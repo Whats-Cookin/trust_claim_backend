@@ -71,10 +71,13 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
   const stars = piece.stars ? await text(ink('★'.repeat(piece.stars), '#ffc107'), 'ui', 19 * s, column) : null;
   const quote = words ? await text(ink(`“${words}”`, INK), 'prose', quoteSize * s, column, Math.round(6 * s)) : null;
   const hand = piece.drawnName ? await drawnName(piece.drawnName, footColumn, 58 * s) : null;
-  const who = [...(hand ? [hand] : []), await text(`${ink(piece.name, INK, true)}${ink(` on ${piece.on.name}`, GRAY)}`, 'ui', 17 * s, footColumn)];
-  if (piece.link) who.push(await text(ink(cut(shortLink(piece.link), 60), GRAY), 'ui', 14 * s, footColumn));
-  for (const line of proofLines(piece)) who.push(await text(ink(line, GRAY), 'ui', 14 * s, footColumn));
-  who.push(await text(ink(piece.when, GRAY), 'ui', 14 * s, footColumn));
+  const room = beside ? inner : footColumn;
+  const small = [...(piece.link ? [cut(shortLink(piece.link), 60)] : []), ...proofLines(piece), piece.when];
+  const who = [
+    ...(hand ? [hand] : []),
+    await text(`${ink(piece.name, INK, true)}${ink(` on ${piece.on.name}`, GRAY)}`, 'ui', 17 * s, room),
+    ...(await Promise.all(small.map((line) => text(ink(line, GRAY), 'ui', 14 * s, room)))),
+  ];
 
   const gap = Math.round(9 * s);
   const layers: OverlayOptions[] = [];
@@ -84,13 +87,15 @@ async function card(piece: Piece, width: number, s: number, maxWords: number): P
     layers.push({ input: block.data, left: padX, top: y });
     y += block.height + Math.round(20 * s);
   }
-  const footTop = y;
+  // As on the page: who said it stands beside the code when that fits on its lines, else under it.
+  const besideTop = padTop - Math.round(4 * s);
+  if (who.some((block) => block.width > footColumn)) y = Math.max(y, besideTop + qrSize + gap);
+  const qrTop = beside ? besideTop : y;
   for (const block of who) {
     layers.push({ input: block.data, left: padX, top: y });
     y += block.height + gap;
   }
   y -= gap;
-  const qrTop = beside ? padTop - Math.round(4 * s) : footTop;
   const height = Math.max(y, qrTop + qrSize) + padBottom;
   layers.push({
     input: await sharp(Buffer.from(qrSvg(piece.address))).resize(qrSize).png().toBuffer(),

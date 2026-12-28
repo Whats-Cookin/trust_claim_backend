@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import type { Claim, Image } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../lib/auth';
-import { EntityDetector } from '../services/entityDetector';
+import { EntityDetector, isPlaceholderName } from '../services/entityDetector';
 import { PipelineTrigger } from '../services/pipelineTrigger';
 import { AtprotoPublisher } from '../services/atprotoPublisher';
 import { signWitnessedClaim, WitnessVia } from '../lib/claimSigning';
@@ -704,7 +704,8 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       // VERIFIED_LOGIN means the server saw a sign-in prove the account; a caller
       // can't assert that about itself, so here it is recorded as first-hand.
       howKnown: answering?.sawSignIn ? 'VERIFIED_LOGIN' : howKnown === 'VERIFIED_LOGIN' ? 'FIRST_HAND' : (howKnown || 'FIRST_HAND'),
-      confidence: confidence !== undefined ? Number(confidence) : 1.0,
+      // Nobody asks the signer of an answer how sure they are, so it says nothing about that.
+      confidence: confidence != null ? Number(confidence) : answering ? null : 1.0,
       statement: statement || null,
       // A name typed by someone with no account. It says who is speaking; it
       // proves nothing, and it is never used for attribution or authorisation.
@@ -1148,10 +1149,10 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // Detect entities in the background
     // "name" in a claim body is who signed it, not what it is about. A client
     // that genuinely knows the subject's name sends subjectName.
-    // A held answer names nothing yet: anyone can type any name beside any link.
+    // A held answer names nothing but its own signer: anyone can type any name beside any link.
     const heldAnswer = !!answering && !!holdReason;
+    if (answering) await nameSigner(newClaim);
     if (!heldAnswer) {
-      if (answering) await nameSigner(newClaim);
       await EntityDetector.processClaimEntities(newClaim, {
         sourceName: name,
         subjectName: subjectName ?? null,
@@ -1677,11 +1678,17 @@ async function releaseHeldClaim(subject: string, clientId: string | null, byTrus
   if (released) PipelineTrigger.processClaim(id).catch(console.error);
 }
 
-/** The graph shows an answer's signer by the name they typed, not by a piece of their address with us. */
+/**
+ * The graph shows an answer's signer by the name they typed, not by a piece of their address with us.
+ * The pipeline may have made the node first; a name it took from the address gives way, any other stays.
+ */
 async function nameSigner(claim: Claim): Promise<void> {
   const nodeUri = claim.sourceURI;
   if (!claim.author || !nodeUri?.startsWith(`${getBaseUrl()}/`)) return;
-  await prisma.node.upsert({ where: { nodeUri }, update: {}, create: { nodeUri, name: claim.author, entType: 'PERSON', descrip: '' } });
+  const known = await prisma.node.findUnique({ where: { nodeUri } });
+  if (known && !isPlaceholderName(nodeUri, known.name)) return;
+  const signer = { name: claim.author, entType: 'PERSON' as const };
+  await prisma.node.upsert({ where: { nodeUri }, update: signer, create: { nodeUri, descrip: '', ...signer } });
 }
 
 /** A held answer whose signer now has trust: it and what they added become ordinary claims. */

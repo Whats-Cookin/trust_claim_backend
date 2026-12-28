@@ -283,16 +283,9 @@ export async function submitValidation(req: Request, res: Response): Promise<Res
       return res.status(401).json({ error: 'Authentication required' });
     }
     
-    // NEW MODEL: Claim node URI is always /claims/{id}
-    const claimIdNum = parseInt(claimId);
-    const claimNodeUri = `https://live.linkedtrust.us/claims/${claimIdNum}`;
-
-    // Verify claim node exists
+    // The claim's own node, by whichever address the graph has for it
     const claimNode = await prisma.node.findFirst({
-      where: {
-        nodeUri: claimNodeUri,
-        entType: 'CLAIM'
-      }
+      where: { claimId: parseInt(claimId), entType: 'CLAIM' }
     });
 
     if (!claimNode) {
@@ -302,7 +295,7 @@ export async function submitValidation(req: Request, res: Response): Promise<Res
     // Create validation claim
     const validation = await prisma.claim.create({
       data: {
-        subject: claimNodeUri,
+        subject: claimNode.nodeUri,
         claim: claimType,
         statement: statement,
         issuerId: userId,

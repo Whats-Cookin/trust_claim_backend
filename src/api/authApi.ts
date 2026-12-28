@@ -813,6 +813,11 @@ export async function atprotoAuthorize(req: Request, res: Response): Promise<voi
     const url = await AtprotoOAuth.authorize(handle, { skipEmail });
     res.json({ url });
   } catch (error: any) {
+    // Said by the library that looks names up, once it has looked: this one is nobody's.
+    if (error?.cause?.name === 'IdentityResolverError') {
+      res.status(400).json({ error: 'Bluesky doesn’t know that name' });
+      return;
+    }
     console.error('ATProto authorize error:', error);
     res.status(500).json({ error: error.message || 'Failed to start Bluesky login' });
   }

@@ -44,7 +44,7 @@ function derivedNameCandidates(uri: string): string[] {
   return [...out].filter(Boolean);
 }
 
-function isPlaceholderName(uri: string, stored: string | null | undefined): boolean {
+export function isPlaceholderName(uri: string, stored: string | null | undefined): boolean {
   const s = (stored || '').trim();
   if (!s) return true;
   if (s === 'Unknown Resource' || s === 'Unknown') return true;
