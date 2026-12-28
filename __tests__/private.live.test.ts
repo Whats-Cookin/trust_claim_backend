@@ -659,12 +659,13 @@ live('nothing private comes out', () => {
     expect(json.claim.effectiveDate).toBe(said.effectiveDate);
     expect(text).toContain(word('caption'));
     expect(json.images).toHaveLength(2);
+    const others = (await db.query('SELECT id FROM "Image" WHERE "claimId" = ANY($1) AND "claimId" <> $2', [Object.values(ids), ids.alone])).rows.map((r: any) => r.id);
+    expect(others.length).toBeGreaterThan(0);
     for (const { url } of json.images) {
       expect((await ask(url)).text).toMatch(new RegExp(`${W}(file|video)`));
       expect((await ask(url.split('?')[0], { headers: signer })).status).toBe(404);
       // Those addresses open the files of that claim and of no other.
-      const other = files[files.length - 1];
-      expect((await ask(`/api/images/${other}?${url.split('?')[1]}`)).status).toBe(404);
+      for (const other of others) expect((await ask(`/api/images/${other}?${url.split('?')[1]}`)).status).toBe(404);
     }
     expect((await ask('/api/my/claims', { headers: signer })).text).toContain(word('statement'));
   });
