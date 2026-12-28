@@ -141,7 +141,7 @@ function firstPaint(page: Page): string {
   }[page.page]();
   const large = page.page === 'ask';
   return `<div style="min-height:100vh;background:#fafaf8;color:#1a1a1a;font-family:'Public Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" data-view="${route}">` +
-    `<div style="height:57px;background:#fff;border-bottom:1px solid #dcdcd8;box-sizing:border-box;padding:12px 16px 0 57px;font-weight:700;font-size:18px;line-height:32px">LinkedTrust</div>` +
+    `<div style="height:61px;background:#fff;border-bottom:1px solid #dcdcd8;box-sizing:border-box;padding:0 20px 0 54px;font-weight:800;font-size:18.4px;line-height:60px">Linked<span style="color:#00b2e5;margin-left:6.4px">Trust</span></div>` +
     `<h1 style="max-width:664px;margin:0 auto;padding:${large ? 40 : 28}px 16px;font-size:${large ? 36 : 24}px;line-height:1.2;font-weight:700">${escapeHtml(heading)}</h1></div>`;
 }
 
@@ -163,7 +163,7 @@ export function renderPage(view: RequestView) {
       `<script>window.__REQUEST_PAGE__ = ${JSON.stringify(page).replace(/</g, '\\u003c')};</script>`,
     ].join('\n    ');
     const html = shell
-      .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(title)}</title>`)
+      .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(title)} | LinkedTrust</title>`)
       .replace('</head>', () => `${head}\n  </head>`)
       .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 
