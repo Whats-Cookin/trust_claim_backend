@@ -82,7 +82,8 @@ Every view has the same pages:
 | Address | Page |
 |---|---|
 | `/endorsement` | ask |
-| `/endorsement/<token>` | the link that gets sent; the person who asked sees their answers here |
+| `/endorsement/<token>` | the link that gets sent: where the other person writes and signs, whoever opens it, the asker included |
+| `/endorsement/<token>/mine` | the asker's own page: their link and their answers. Without their key it opens the link that gets sent |
 | `/endorsement/<claim id>` | the finished piece |
 
 This server renders these pages, so a link shows its own title and picture. nginx sends each view's route here:
