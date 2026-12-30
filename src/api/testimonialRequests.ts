@@ -18,6 +18,8 @@ const TOKEN_LENGTH = 7;
 // long enough for a link that sits unread in an inbox over a holiday, short
 // enough that a forwarded link does not stay live for years.
 const INVITE_TTL_DAYS = 90;
+// A view's link goes on receipts and in follow-up messages, so it lasts longer.
+const VIEW_LINK_TTL_DAYS = 180;
 
 // A response is bound to its invite only if the claim was written within this
 // window of the call. Long enough for a slow video upload, short enough that an
@@ -151,7 +153,7 @@ async function createViewRequest(view: RequestView, userId: number | null, clien
           requesterName: name,
           requesterUri: clientUri,
           createdById: userId,
-          expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000)
+          expiresAt: new Date(Date.now() + VIEW_LINK_TTL_DAYS * 24 * 60 * 60 * 1000)
         }
       });
       return res.json({ token, key, name, link, url: `${SITE}/${view.route}/${token}` });
