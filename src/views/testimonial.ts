@@ -21,8 +21,8 @@ export const testimonial: RequestView = {
     titleWord: 'testimonial',
     line: 'Digitally signed, for your website.',
     steps: [
-      { icon: 'send', text: 'Send your link to a customer' },
-      { icon: 'comment', text: 'Their testimonial shows up here' },
+      { icon: 'send', text: 'Send your link to your customers' },
+      { icon: 'comment', text: 'Their testimonials show up here' },
     ],
     name: 'Business name',
     link: 'Website',
@@ -40,6 +40,6 @@ export const testimonial: RequestView = {
   },
   post: {
     title: 'Get a testimonial',
-    description: 'Send your link to a customer. They write or record it, and can add stars.',
+    description: 'Send your link to your customers. They write or record it, and can add stars.',
   },
 };
