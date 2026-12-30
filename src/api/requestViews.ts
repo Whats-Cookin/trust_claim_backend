@@ -1,6 +1,7 @@
 // The request path, for every view in src/views:
 //   /<route>            ask
-//   /<route>/<token>    the link that gets sent: the other person answers here
+//   /<route>/<token>    the link that gets sent: the other person answers here, whoever opens it
+//   /<route>/<token>/mine   the page of the person who asked: their link, and the answers
 //   /<route>/<claim id> the finished piece
 // These pages are served from here, not by nginx's static shell, so a link in a message or a
 // post shows its own title and picture, and the page opens with its data already in it.
@@ -35,7 +36,7 @@ const named = (words: string, name: string) => words.replace('{name}', () => nam
 
 type Page =
   | { page: 'ask'; view: RequestView; example: Piece | null }
-  | { page: 'request'; view: RequestView; token: string; name: string; link: string; expired: boolean; document: ShownDocument | null; unsigned: { by: string } | null }
+  | { page: 'request'; view: RequestView; mine: boolean; token: string; name: string; link: string; expired: boolean; document: ShownDocument | null; unsigned: { by: string } | null }
   | { page: 'piece'; view: RequestView; piece: Piece; emailCodes: boolean }
   | { page: 'gone'; view: RequestView };
 
@@ -82,7 +83,8 @@ async function exampleOf(view: RequestView): Promise<Piece | null> {
   };
 }
 
-async function pageFor(view: RequestView, id: string | undefined): Promise<Page> {
+/** `mine`: the asker's own page, and not the link they send. */
+async function pageFor(view: RequestView, id: string | undefined, mine = false): Promise<Page> {
   if (!id) return { page: 'ask', view, example: await exampleOf(view) };
   if (isPieceId(id)) {
     const piece = await loadPiece(Number(id));
@@ -91,7 +93,7 @@ async function pageFor(view: RequestView, id: string | undefined): Promise<Page>
   const request = await requestFor(id);
   const document = request?.view === view.route ? await documentOn(view, request) : null;
   return request?.view === view.route
-    ? { page: 'request', view, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document), unsigned: await unsignedNow(request, document) }
+    ? { page: 'request', view, mine, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document), unsigned: await unsignedNow(request, document) }
     : { page: 'gone', view };
 }
 
@@ -139,7 +141,7 @@ function firstPaint(page: Page): string {
   const { words, route } = page.view;
   const heading = {
     ask: () => `${words.title} ${words.titleWord}`,
-    request: () => (page.page === 'request' && !page.expired ? named(words.asked, page.name) : ''),
+    request: () => (page.page === 'request' && !page.expired && !page.mine ? named(words.asked, page.name) : ''),
     piece: () => (page.page === 'piece' ? page.piece.on.name : ''),
     gone: () => '',
   }[page.page]();
@@ -149,14 +151,16 @@ function firstPaint(page: Page): string {
     `<h1 style="max-width:664px;margin:0 auto;padding:${large ? 40 : 28}px 16px;font-size:${large ? 36 : 24}px;line-height:1.2;font-weight:700">${escapeHtml(heading)}</h1></div>`;
 }
 
-export function renderPage(view: RequestView) {
+export function renderPage(view: RequestView, mine = false) {
   return async (req: Request, res: Response): Promise<any> => {
     const shell = spaShell();
     if (!shell) return res.status(500).send('App is not built');
-    const page = await pageFor(view, req.params.id);
+    const page = await pageFor(view, req.params.id, mine);
     // A private piece has its record page, which says that it is private.
     if (page.page === 'gone' && isPieceId(req.params.id ?? '') && (await greyClaim(Number(req.params.id)))) return res.redirect(302, claimUri(Number(req.params.id)));
+    // Sent by mistake, the asker's page still previews as their link, and opens it: only their key opens the page.
     const { title, description, url, image, index } = preview(page);
+    const tab = page.page === 'request' && page.mine ? `Your ${view.words.many}` : title;
     const tags: [string, string][] = [
       ['og:type', 'website'], ['og:site_name', 'LinkedTrust'], ['og:title', title], ['og:description', description], ['og:url', url],
       ...(image ? ([['og:image', image], ['og:image:width', '1200'], ['og:image:height', '630']] as [string, string][]) : []),
@@ -169,7 +173,7 @@ export function renderPage(view: RequestView) {
       `<script>window.__REQUEST_PAGE__ = ${JSON.stringify(page).replace(/</g, '\\u003c')};</script>`,
     ].join('\n    ');
     const html = shell
-      .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(title)} | LinkedTrust</title>`)
+      .replace(/<title>[^<]*<\/title>/i, () => `<title>${escapeHtml(tab)} | LinkedTrust</title>`)
       .replace('</head>', () => `${head}\n  </head>`)
       .replace(/<div id="root"[^>]*>/i, (root) => `${root}${firstPaint(page)}`);
 

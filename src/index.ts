@@ -274,6 +274,7 @@ for (const route of viewRoutes) {
   app.get(`/${route}/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
   app.get(`/${route}/:id/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
   app.get(`/${route}/:id?`, viewPageLimit, failSafe(requestViewsApi.renderPage(view)));
+  app.get(`/${route}/:id/mine`, viewPageLimit, failSafe(requestViewsApi.renderPage(view, true)));
 }
 // The app's pages about a claim, with their own title, description and picture (nginx sends them here).
 const claimPageLimit = rateLimit({ name: 'claim-page', max: 1500, windowMs: 10 * 60 * 1000, html: true });
