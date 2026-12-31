@@ -60,7 +60,7 @@ Runs via PM2 on VM 508 (10.0.0.158). Live runs `main`.
 **To release:** push to `main`, here or in `trust_claim`. GitHub runs `.github/workflows/checks.yml`; when it passes, the server builds both repos, swaps them in, restarts, opens the main pages, and puts the previous build back if one doesn't open (`scripts/deploy-live.sh`, every minute from cron).
 
 - What happened: `/data/deploy/deploy.log`. What is live: `git -C /data/trust_claim_backend log -1`
-- A migration is never applied by a deploy. The deploy holds until it is in the database; `Claim`, `Node` and the other first tables belong to `postgres`, so those need that account.
+- A migration is never applied by a deploy. The deploy holds until it is in the database; In the live database `claim`, `Claim` and `Node` belong to `trust_admin`: run their migrations as that user. The other first tables belong to `postgres`.
 - Stop deploys: `touch /data/deploy/paused`. Don't edit or build in `/data/trust_claim_backend` or `/data/trust_claim`: a deploy holds while they have changes.
 
 ```bash
