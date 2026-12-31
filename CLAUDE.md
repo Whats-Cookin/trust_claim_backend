@@ -1,5 +1,10 @@
 # Claude Code Notes
 
+## CRITICAL: Live runs `main`
+
+live.linkedtrust.us deploys itself from `main` of this repo and of `trust_claim` (README, "To release"). Don't build, copy
+or pull by hand in `/data/trust_claim_backend` or `/data/trust_claim`. Work in a worktree or a clone, and push to `main`.
+
 ## CRITICAL: How to Restart the Backend
 
 **This server uses PM2 (not systemctl).**

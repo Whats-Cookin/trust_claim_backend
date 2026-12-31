@@ -1,0 +1,27 @@
+# main is what live.linkedtrust.us runs. The server deploys a commit on main once this passes:
+# scripts/deploy-live.sh.
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: npx prisma generate
+      - run: npx tsc
+      # The unit tests only: the others write to a database.
+      - run: npx jest --forceExit unit
+        env:
+          DATABASE_URL: postgresql://none:none@127.0.0.1:1/none
