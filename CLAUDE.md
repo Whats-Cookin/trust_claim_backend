@@ -1,9 +1,19 @@
 # Claude Code Notes
 
-## CRITICAL: Live runs `main`
+## CRITICAL: Branches
 
-live.linkedtrust.us deploys itself from `main` of this repo and of `trust_claim` (README, "To release"). Don't build, copy
-or pull by hand in `/data/trust_claim_backend` or `/data/trust_claim`. Work in a worktree or a clone, and push to `main`.
+| Branch | Runs on | How it moves |
+|---|---|---|
+| `dev` | https://dev.linkedtrust.us | all work is pushed here first |
+| `main` | https://live.linkedtrust.us | a release: `git push origin origin/dev:main` |
+
+- Those are the only two branches that run anywhere. Same in `trust_claim` and `trust_claim_backend`; release both together.
+- `main` only ever moves to a commit that is on `dev`. Never commit to `main`, and never make a side branch or copies of
+  commits for live. Work that isn't ready stays off `dev`, on a branch of its own.
+- If that push is refused, something is on `main` that isn't on `dev`: merge it into `dev` first. Don't force.
+- Releasing deploys. Nobody builds, pulls, copies or restarts by hand on live.
+
+More in the README. Work in a worktree or a clone, not in `/data/trust_claim_backend` or `/data/trust_claim` on live.
 
 ## CRITICAL: How to Restart the Backend
 
@@ -98,8 +108,8 @@ LinkedTrust backend is an **AppView** for `com.linkedclaims.claim` — it indexe
 - **There is ALSO a local postgres on this VM — it is STALE / NOT the app DB.** It does not have recent claims. **Do NOT query, migrate, or "fix" the local postgres.** Always use `psql -h 10.0.0.100 -U trust_node -d claim`.
 - **NO ONE EVER uses ssh to the database host.** Every database command, migrations included, runs from this server over
   the network: `psql` or `npx prisma migrate deploy` with a connection string. Never suggest otherwise.
-- `trust_node` owns the later tables. `Claim` and `Node` belong to `trust_admin`; `Edge`, `Image`, `User` belong to
-  `postgres`. A migration that alters those needs a connection string whose user owns them. Still from here.
+- On live, `trust_node` is the app's user, and `trust_admin` owns `Claim` and `Node`: a migration that alters those runs as
+  `trust_admin` (password in `~/.env-admin` on the live server). `Edge`, `Image`, `User` still belong to `postgres`.
 - **Do NOT run huge recursive `grep -r`/`find` over `/data`** — it times out (large trees, node_modules, backups).
 
 ## Images/media storage — should be B2, NOT inline

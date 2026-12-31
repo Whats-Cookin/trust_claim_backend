@@ -31,15 +31,30 @@ Claim: a signed set of structured data with the raw claim or attestation, often 
 Node: an entity that a claim is about. This is created in the app as a view of what a claim is about.
 Edge: a representation of a claim that relates to a Node or connects two Nodes. Created in the app as a view of a claim.
 
+## Branches
+
+| Branch | Runs on | How it moves |
+|---|---|---|
+| `dev` | https://dev.linkedtrust.us | all work is pushed here first |
+| `main` | https://live.linkedtrust.us | a release: `git push origin origin/dev:main` |
+
+- Those are the only two branches that run anywhere. Same in `trust_claim` and `trust_claim_backend`; release both together.
+- `main` only ever moves to a commit that is on `dev`. Never commit to `main`, and never make a side branch or copies of
+  commits for live. Work that isn't ready stays off `dev`, on a branch of its own.
+- If that push is refused, something is on `main` that isn't on `dev`: merge it into `dev` first. Don't force.
+- Releasing deploys. Nobody builds, pulls, copies or restarts by hand on live.
+
 ## Dev Server (VM 200 — dev.linkedtrust.us)
 
 Repo is checked out at `/opt/shared/repos/trust_claim_backend/`. Runs as a systemd service.
+This server runs `dev`, never `main` or any other branch.
 
 **If you're already on the dev server:**
 
 ```bash
 cd /opt/shared/repos/trust_claim_backend
-git pull
+git checkout dev
+git pull --ff-only
 npm run build
 sudo systemctl restart tmp-trustclaim-dev-backend.service
 ```
@@ -55,21 +70,15 @@ Service: `tmp-trustclaim-dev-backend.service` (runs `build/index.js` on port 900
 
 ## Production (VM 508 — live.linkedtrust.us)
 
-Runs via PM2 on VM 508 (10.0.0.158). Live runs `main`.
+Runs via PM2 on VM 508 (10.0.0.158).
 
-**To release:** push to `main`, here or in `trust_claim`. GitHub runs `.github/workflows/checks.yml`; when it passes, the server builds both repos, swaps them in, restarts, opens the main pages, and puts the previous build back if one doesn't open (`scripts/deploy-live.sh`, every minute from cron).
+After a release GitHub runs `.github/workflows/checks.yml`; when it passes, the server builds both repos, swaps them in, restarts, opens the main pages, and puts the previous build back if one doesn't open (`scripts/deploy-live.sh`, every minute from cron).
 
 - What happened: `/data/deploy/deploy.log`. What is live: `git -C /data/trust_claim_backend log -1`
-- A migration is never applied by a deploy. The deploy holds until it is in the database; In the live database `claim`, `Claim` and `Node` belong to `trust_admin`: run their migrations as that user. The other first tables belong to `postgres`.
+- A migration is never applied by a deploy: the deploy holds until it is in the database. Run it from the live server, over
+  the network, never by ssh to the database host. `trust_node` is the app's user; `trust_admin` owns `Claim` and `Node`.
+  Run the file with `psql`, then `npx prisma migrate resolve --applied <name>`.
 - Stop deploys: `touch /data/deploy/paused`. Don't edit or build in `/data/trust_claim_backend` or `/data/trust_claim`: a deploy holds while they have changes.
-
-```bash
-ssh ubuntu@10.0.0.158
-cd /data/trust_claim_backend
-git pull
-npm i
-npm run build    # pm2 watches for changes
-```
 
 ## Request views
 
@@ -403,14 +412,7 @@ pm2 start build/index.js --name trust_claim_backend --cwd /data/trust_claim_back
 pm2 save
 ```
 
-If database migration is needed, back up first:
-```bash
-sudo su postgres
-pg_dump claim > /postgres/backup_filename.sql
-exit
-npx prisma generate
-npx prisma migrate deploy
-```
+Database migrations on live: see [Production](#production-vm-508--livelinkedtrustus).
 
 ## add database into your docker
 
