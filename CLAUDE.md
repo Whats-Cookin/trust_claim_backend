@@ -96,7 +96,10 @@ LinkedTrust backend is an **AppView** for `com.linkedclaims.claim` — it indexe
 
 - **The production DB is REMOTE at `10.0.0.100:5432`** (db `claim`, user `trust_node`, password in `DATABASE_URL` in `.env`). This app server (`trustclaims-prod`, IP `10.0.0.158`) connects to it **over the network**.
 - **There is ALSO a local postgres on this VM — it is STALE / NOT the app DB.** It does not have recent claims. **Do NOT query, migrate, or "fix" the local postgres.** Always use `psql -h 10.0.0.100 -U trust_node -d claim`.
-- **`trust_node` is NOT the table owner** (owner is `postgres`). It has CRUD but **cannot run DDL** (CREATE/DROP INDEX, ALTER TABLE). Schema/index migrations require the `postgres` owner credentials **on 10.0.0.100**, which are **not on this box** — ask Golda / whoever operates the DB host. Do not thrash searching for them.
+- **NO ONE EVER uses ssh to the database host.** Every database command, migrations included, runs from this server over
+  the network: `psql` or `npx prisma migrate deploy` with a connection string. Never suggest otherwise.
+- `trust_node` owns the later tables. `Claim`, `Node`, `Edge`, `Image`, `User` belong to `postgres`, so a migration that
+  alters those needs a connection string whose user owns them. Still from here.
 - **Do NOT run huge recursive `grep -r`/`find` over `/data`** — it times out (large trees, node_modules, backups).
 
 ## Images/media storage — should be B2, NOT inline
