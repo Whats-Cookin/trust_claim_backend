@@ -32,10 +32,14 @@ export interface Look {
 export interface RequestView {
   /** Address of the ask page: /<route>. Its request links and finished pieces are below it. */
   route: string;
+  /** What its requests are saved as, when that is not its route: another way to ask at the same address. */
+  name?: string;
   /** Claim type its answers are saved as (LinkedClaims docs/field-reference.md). */
   claim: string;
   /** Can the person answering give stars? They don't have to; an answer that has them is a rating, saved as `rated`. */
   stars: boolean;
+  /** The view that asks the same thing without stars, for whoever asks to choose. */
+  withoutStars?: RequestView;
   /** Its answers are letters: on a letterhead, or a PDF the person who asked put there, with a PDF to keep. */
   letter?: boolean;
   /** Routes of views a person may take for this one. Its ask page shows them what they asked for there. */
@@ -72,6 +76,18 @@ export interface RequestView {
     many: string;
     /** On the button that opens the ask page from someone else’s. */
     yourself: string;
+    /** When whoever answers can start it too: the same page, for them. */
+    author?: {
+      /** The two ways to start, as each person would say it. */
+      asking: string;
+      writing: string;
+      steps: { icon: string; text: string }[];
+      name: string;
+      link: string;
+      linkHint: string;
+      linkWrong: string;
+      button: string;
+    };
   };
   /** What a post or a message shows when it links to the ask page. */
   post: { title: string; description: string };
@@ -80,9 +96,12 @@ export interface RequestView {
 /** Claim type of an answer with stars. Without them it is the view's own. */
 export const RATED = 'rated';
 
-const views: RequestView[] = [endorsement, testimonial, testimonialNonprofit, letter];
+const pages: RequestView[] = [endorsement, testimonial, testimonialNonprofit, letter];
+const views = pages.flatMap((v) => (v.withoutStars ? [v, v.withoutStars] : [v]));
 
-export const viewRoutes = views.map((v) => v.route);
+/** What a request of this view is saved as. */
+export const savedAs = (view: RequestView) => view.name ?? view.route;
+export const viewRoutes = pages.map((v) => v.route);
 
 /** The part of a statement a view quotes, or all of it when that part is not there. */
 export function quoted(statement: string, quote?: { from: string; to: string }): string {
@@ -91,6 +110,7 @@ export function quoted(statement: string, quote?: { from: string; to: string }):
   return end >= 0 ? statement.slice(start, end + quote!.to.length) : statement;
 }
 
-export function viewNamed(route: unknown): RequestView | null {
-  return views.find((v) => v.route === route) ?? null;
+/** The view a request is saved as, or the one at an address. */
+export function viewNamed(name: unknown): RequestView | null {
+  return views.find((v) => savedAs(v) === name) ?? null;
 }

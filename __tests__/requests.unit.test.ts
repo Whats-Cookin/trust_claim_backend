@@ -6,7 +6,7 @@ import { holdForAnswer, keyHash, makeKey, signerUri, typedName } from '../src/li
 import { webLink } from '../src/lib/webLink';
 import { canSendCodes, emailAddress, isSharedMail } from '../src/lib/emailCodes';
 import { inkPicture } from '../src/lib/media';
-import { quoted, viewNamed, viewRoutes } from '../src/views';
+import { quoted, savedAs, viewNamed, viewRoutes } from '../src/views';
 
 describe('webLink: one address for one page', () => {
   const anyHost = async () => true;
@@ -107,4 +107,17 @@ describe('a drawn name', () => {
     expect(picture!.subarray(1, 4).toString()).toBe('PNG');
   });
   it.each(['', 'M1 1', 'M10 10L11 10', 'M0 0"/><script>', '<svg/>', 'M'.repeat(60001), null])('refuses %s', async (path) => expect(await inkPicture(path)).toBeNull());
+});
+
+describe('a business can ask for words only', () => {
+  const view = viewNamed('testimonial')!;
+  it('at the same address, saved under a name of its own', () => {
+    const plain = view.withoutStars!;
+    expect([view.stars, plain.stars, plain.route]).toEqual([true, false, 'testimonial']);
+    expect(viewNamed(savedAs(plain))).toBe(plain);
+    expect(viewRoutes.filter((route) => route === 'testimonial')).toHaveLength(1);
+  });
+  it('and only where there are stars to leave out', () => {
+    for (const route of viewRoutes) expect(!!viewNamed(route)!.withoutStars).toBe(viewNamed(route)!.stars);
+  });
 });

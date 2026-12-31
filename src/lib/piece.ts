@@ -12,6 +12,7 @@ import { claimUri, shortLink, signerUri } from './requests';
 import { serverDid } from './userIdentity';
 import { endInWords, GREY_NAME } from './shown';
 import { getBaseUrl } from './validators';
+import { savedAs, viewNamed } from '../views';
 
 export interface Piece {
   id: number;
@@ -21,6 +22,8 @@ export interface Piece {
   record: string;
   /** The view it belongs to; null for a claim that came another way. */
   view: string | null;
+  /** What its request is saved as (src/views). */
+  savedAs: string | null;
   words: string;
   stars: number | null;
   /** As the signer typed it. */
@@ -60,6 +63,7 @@ export const SIGN_INS: Record<string, string> = {
   'bluesky-oauth': 'Bluesky',
   'github-oauth': 'GitHub',
   'linkedin-oauth': 'LinkedIn',
+  'ethereum-signature': 'Wallet',
 };
 
 const witnessOf = (claim: Claim): { via?: string; actor?: string; unsignedBy?: string } | null => {
@@ -141,7 +145,8 @@ export async function loadPiece(id: number, db = prisma): Promise<Piece | null> 
   const photo = media.find((m) => !isVideo(m) && isPhotoOrVideo(m));
   const letter = media.find(isLetter);
   const still = video ? knownStill(video) ?? (await within(STILL_WAIT_MS, videoStill(video))) : null;
-  const view = answer?.request.view ?? null;
+  const asked = viewNamed(answer?.request.view);
+  const view = asked?.route ?? null;
   const signedAt = Math.floor(claim.createdAt.getTime() / 1000);
   const version = signedAt + Math.max(0, ...media.map((m) => m.id)) + Math.max(0, ...allAdded.map((c) => c.id));
 
@@ -150,6 +155,7 @@ export async function loadPiece(id: number, db = prisma): Promise<Piece | null> 
     address: view ? `${getBaseUrl()}/${view}/${id}` : claimUri(id),
     record: claimUri(id),
     view,
+    savedAs: asked && savedAs(asked),
     words: claim.statement ?? '',
     stars: claim.stars || null,
     name: claim.author?.trim() || nodeName('source') || (greyed(claim.sourceURI) ? GREY_NAME : source ? shortLink(source) : ''),

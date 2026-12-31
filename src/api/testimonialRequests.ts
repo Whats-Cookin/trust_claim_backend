@@ -7,7 +7,7 @@ import { inside, prisma } from '../lib/prisma';
 import { getVerifiedClient } from '../lib/clientAuth';
 import { hashKey, makeKey, typedName } from '../lib/requests';
 import { webLink } from '../lib/webLink';
-import { RequestView, viewNamed } from '../views';
+import { RequestView, savedAs, viewNamed } from '../views';
 
 // Unambiguous alphabet: no 0/O/1/l/I, so a token survives being read aloud or
 // retyped from a screenshot.
@@ -71,7 +71,8 @@ export async function createRequest(req: Request, res: Response): Promise<any> {
     if (userId === null && !client && !view) {
       return res.status(401).json({ error: 'Sign in, or send client credentials' });
     }
-    if (view) return await createViewRequest(view, userId, client?.issuerUri ?? null, req, res);
+    // A business can ask for words only.
+    if (view) return await createViewRequest((req.body.stars === false && view.withoutStars) || view, userId, client?.issuerUri ?? null, req, res);
 
     const {
       subjectUri,
@@ -146,7 +147,7 @@ async function createViewRequest(view: RequestView, userId: number | null, clien
       await prisma.testimonialRequest.create({
         data: {
           tokenHash: hashToken(token),
-          view: view.route,
+          view: savedAs(view),
           ownerKeyHash: hashKey(key),
           subjectUri: link,
           subjectName: name,

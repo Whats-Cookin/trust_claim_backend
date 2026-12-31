@@ -12,7 +12,6 @@ export const endorsement: RequestView = {
     ? {
         claimId: exampleId,
         quote: { from: 'He is an expert in modern web development.', to: 'with React and Next.js.' },
-        crop: { x: 53, y: 0, zoom: 1.3, originX: 50, originY: 84 },
       }
     : undefined,
   words: {

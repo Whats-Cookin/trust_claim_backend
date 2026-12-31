@@ -88,12 +88,13 @@ async function pageFor(view: RequestView, id: string | undefined, mine = false):
   if (!id) return { page: 'ask', view, example: await exampleOf(view) };
   if (isPieceId(id)) {
     const piece = await loadPiece(Number(id));
-    return piece?.view === view.route ? { page: 'piece', view, piece, emailCodes: canSendCodes() } : { page: 'gone', view };
+    return piece?.view === view.route ? { page: 'piece', view: viewNamed(piece.savedAs) ?? view, piece, emailCodes: canSendCodes() } : { page: 'gone', view };
   }
   const request = await requestFor(id);
-  const document = request?.view === view.route ? await documentOn(view, request) : null;
-  return request?.view === view.route
-    ? { page: 'request', view, mine, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document), unsigned: await unsignedNow(request, document) }
+  const asked = viewNamed(request?.view);
+  const document = asked?.route === view.route ? await documentOn(asked, request) : null;
+  return request && asked?.route === view.route
+    ? { page: 'request', view: asked, mine, token: id, name: askerOf(request), link: request.subjectUri, expired: isExpired(request), document: document && shown(id, document), unsigned: await unsignedNow(request, document) }
     : { page: 'gone', view };
 }
 
@@ -160,7 +161,8 @@ export function renderPage(view: RequestView, mine = false) {
     if (page.page === 'gone' && isPieceId(req.params.id ?? '') && (await greyClaim(Number(req.params.id)))) return res.redirect(302, claimUri(Number(req.params.id)));
     // Sent by mistake, the asker's page still previews as their link, and opens it: only their key opens the page.
     const { title, description, url, image, index } = preview(page);
-    const tab = page.page === 'request' && page.mine ? `Your ${view.words.many}` : title;
+    const { many } = view.words;
+    const tab = page.page === 'request' && page.mine ? `${many[0].toUpperCase()}${many.slice(1)} for ${page.name}` : title;
     const tags: [string, string][] = [
       ['og:type', 'website'], ['og:site_name', 'LinkedTrust'], ['og:title', title], ['og:description', description], ['og:url', url],
       ...(image ? ([['og:image', image], ['og:image:width', '1200'], ['og:image:height', '630']] as [string, string][]) : []),

@@ -2,8 +2,7 @@ import type { RequestView } from './index';
 
 const exampleId = Number(process.env.TESTIMONIAL_EXAMPLE_CLAIM);
 
-/** For a business: its customer can give stars. */
-export const testimonial: RequestView = {
+const withStars: RequestView = {
   route: 'testimonial',
   claim: 'ENDORSES',
   stars: true,
@@ -13,8 +12,7 @@ export const testimonial: RequestView = {
   example: exampleId
     ? {
         claimId: exampleId,
-        quote: { from: 'One thing LinkedTrust taught me', to: 'by researching and practicing.' },
-        crop: { x: 51, y: 0, zoom: 1, originX: 50, originY: 50 },
+        quote: { from: 'Having spent many years', to: 'linkedtrust.us team.' },
       }
     : undefined,
   words: {
@@ -44,3 +42,6 @@ export const testimonial: RequestView = {
     description: 'Send your link to your customers. They write or record it, and can add stars.',
   },
 };
+
+/** For a business: its customer can give stars, unless the business asks for words only. */
+export const testimonial: RequestView = { ...withStars, withoutStars: { ...withStars, name: 'testimonial-without-stars', stars: false } };
