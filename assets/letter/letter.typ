@@ -12,15 +12,11 @@
   set text(font: ui)
   set par(leading: 0.5em)
   let name = text(size: 17pt, weight: "bold", words(d.head))
-  if d.banner {
-    image("/logo.png", width: 100%, alt: if d.head == "" { "Letterhead" } else { d.head })
-    v(8pt, weak: true)
-  }
   grid(
     columns: (1fr, auto),
     column-gutter: 24pt,
     align: (start + horizon, end + horizon),
-    if d.logo and not d.banner {
+    if d.logo {
       grid(
         columns: (auto, 1fr),
         column-gutter: 10pt,

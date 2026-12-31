@@ -152,14 +152,8 @@ function typeset(template: 'letter' | 'stamp', data: object, files: Record<strin
   return { pdf: compiler.pdf(made.result), pages: made.result.numOfPages };
 }
 
-/** As many times wider than high as the page shows it across (trust_claim src/requestPath/LetterView.tsx). */
-const BANNER = 4;
-
 export async function writeLetter(letter: LetterText, logo: Buffer | null, marks: Marks): Promise<Buffer> {
-  // A whole letterhead as one picture stands alone, across the page.
-  const { width = 0, height = 1 } = logo ? await sharp(logo).metadata() : {};
-  const banner = width / height >= BANNER;
-  const data = { ...letter, head: letter.org || (banner ? '' : letter.name), title: letter.heading, logo: !!logo, banner, ink: !!marks.ink, address: marks.address };
+  const data = { ...letter, head: letter.org || letter.name, title: letter.heading, logo: !!logo, ink: !!marks.ink, address: marks.address };
   const files = { 'logo.png': logo, 'ink.png': marks.ink, 'qr.svg': Buffer.from(marks.qr) };
   // One page in a larger type when it fits.
   const large = typeset('letter', { ...data, size: 12 }, files);
