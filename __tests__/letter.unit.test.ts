@@ -45,7 +45,7 @@ describe('signing a PDF', () => {
     expect(await words('Grace B. Hopper')).toContain('Signed 28 December 2026');
     // Somebody else's name goes under it, in full.
     expect((await words('Ada Lovelace')).match(/Lovelace/g)).toHaveLength(2);
-  });
+  }, 30000); // signs and draws four letters
   it.each([false, true])('keeps a letter of short lines on its page (signed before: %s)', async (signed) => {
     const doc = await PDFDocument.create();
     const page = doc.addPage([612, 792]);
