@@ -155,13 +155,10 @@ export async function verifyClaimSignature(
     const { proofValue } = proofObj;
     
     // Recreate the message that was signed using the library.
-    // DB rows carry nulls for absent fields, but the canonical form only
-    // omits undefined — drop nulls so reconstruction matches what was signed.
+    // Rows carry nulls and zeros for what was not said; signing leaves them out, so this does too.
     const { reconstructSignedMessage } = await import('./sign-linked-claim');
-    const cleanedClaim = Object.fromEntries(
-      Object.entries(claim).filter(([, v]) => v !== null)
-    );
-    const message = reconstructSignedMessage(cleanedClaim, proofObj);
+    const { toLinkedClaim } = await import('./claimSigning');
+    const message = reconstructSignedMessage(toLinkedClaim(claim), proofObj);
     
     // Keys from .env may have escaped newlines; detect the key type from the
     // parsed key rather than the PEM text (PKCS8/SPKI headers don't name it)

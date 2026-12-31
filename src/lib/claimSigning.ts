@@ -44,7 +44,8 @@ export function issuerLevel(via: WitnessVia, ownKey: boolean): 0 | 1 | 2 | 3 {
   return 2;
 }
 
-function toLinkedClaim(claim: Partial<Claim>): LinkedClaim {
+/** The fields a signature covers, as they are signed: an empty one, and a 0 in stars, score or amt, is left out. */
+export function toLinkedClaim(claim: Partial<Claim>): LinkedClaim {
   return {
     subject: claim.subject!,
     claim: claim.claim!,

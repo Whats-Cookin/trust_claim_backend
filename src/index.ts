@@ -24,6 +24,7 @@ import * as credentialAdminApi from './api/credentialAdmin';
 import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
 import * as lettersApi from './api/letters';
+import * as signOwnApi from './api/signOwn';
 import * as requestViewsApi from './api/requestViews';
 import * as claimPagesApi from './api/claimPages';
 import { requestLimit } from './lib/requestLimits';
@@ -269,6 +270,9 @@ const answerLimit = requestLimit('answer', { signer: 40, link: 300, address: 600
 const emailCodeLimit = requestLimit('email-code', { signer: 10, link: 60, address: 120 }, HOUR, rateLimit({ name: 'email-code', max: 10, windowMs: HOUR }));
 const failSafe = (handler: (req: AuthRequest, res: express.Response, next: express.NextFunction) => Promise<any>): RequestHandler =>
   (req, res, next) => { handler(req as AuthRequest, res, next).catch(next); };
+// Whoever made a claim before claims were signed signs it now.
+app.get('/api/claims/:id/sign', verifyToken, viewDataLimit, failSafe(signOwnApi.canSignOwn));
+app.post('/api/claims/:id/sign', verifyToken, claimWriteLimit, failSafe(signOwnApi.signOwn));
 for (const route of viewRoutes) {
   const view = viewNamed(route)!;
   app.get(`/${route}/post.jpg`, pictureLimit, failSafe(requestViewsApi.renderPost(view)));
