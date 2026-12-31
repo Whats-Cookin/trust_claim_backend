@@ -98,8 +98,8 @@ LinkedTrust backend is an **AppView** for `com.linkedclaims.claim` — it indexe
 - **There is ALSO a local postgres on this VM — it is STALE / NOT the app DB.** It does not have recent claims. **Do NOT query, migrate, or "fix" the local postgres.** Always use `psql -h 10.0.0.100 -U trust_node -d claim`.
 - **NO ONE EVER uses ssh to the database host.** Every database command, migrations included, runs from this server over
   the network: `psql` or `npx prisma migrate deploy` with a connection string. Never suggest otherwise.
-- `trust_node` owns the later tables. `Claim`, `Node`, `Edge`, `Image`, `User` belong to `postgres`, so a migration that
-  alters those needs a connection string whose user owns them. Still from here.
+- `trust_node` owns the later tables. `Claim` and `Node` belong to `trust_admin`; `Edge`, `Image`, `User` belong to
+  `postgres`. A migration that alters those needs a connection string whose user owns them. Still from here.
 - **Do NOT run huge recursive `grep -r`/`find` over `/data`** — it times out (large trees, node_modules, backups).
 
 ## Images/media storage — should be B2, NOT inline
