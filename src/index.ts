@@ -353,6 +353,10 @@ app.get('/api/images/:id/metadata', imagesApi.getImageMetadata);
 app.get('/api/keys/server', (_req, res) => {
   res.json(getServerPublicKey());
 });
+// The address a signature gives for its key (lib/crypto keyId).
+app.get('/keys/server-key-1', (_req, res) => {
+  res.set('Access-Control-Allow-Origin', '*').json(getServerPublicKey());
+});
 
 // Video upload endpoint
 const videoUploadLimit = rateLimit({
