@@ -127,6 +127,7 @@ LinkedTrust backend is an **AppView** for `com.linkedclaims.claim` — it indexe
 ATPROTO_HANDLE=linkedclaims.com        # Bluesky handle for publishing
 ATPROTO_APP_PASSWORD=...               # App password (not main password)
 ATPROTO_INDEX_ENABLED=true             # Enable Jetstream indexer
+ATPROTO_PUBLISH_ALL=true               # Live only: the server publishes every claim not yet on ATProto
 ATPROTO_INDEX_REPOS=did:plc:...        # Comma-separated DIDs to backfill on startup
 ATPROTO_JETSTREAM_URL=wss://jetstream2.us-west.bsky.network/subscribe  # Optional override
 ```

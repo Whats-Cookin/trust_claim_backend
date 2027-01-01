@@ -46,6 +46,11 @@ export async function serverAgent(): Promise<any> {
   return atpAgent?.session ? atpAgent : null;
 }
 
+/** Sign in anew the next time: the PDS no longer takes this sign-in. */
+export function forgetAgent(): void {
+  agent = null;
+}
+
 async function ensureAgent(): Promise<any> {
   if (agent?.session) return agent;
 
@@ -171,6 +176,25 @@ export async function mayPublish(claim: any): Promise<boolean> {
   return isAllPublic(claim);
 }
 
+/** The record made in the signer's own repo, or undefined when they have not let us write claims there. */
+async function publishAsUser(claim: any, record: Record<string, any>, userDid: string): Promise<any> {
+  const userSession = await AtprotoOAuth.getSession(userDid);
+  if (!userSession) {
+    console.log(`ATProto: no OAuth session for ${userDid}, falling back to server`);
+    return undefined;
+  }
+  // `atproto` alone is identity only: the narrow claim-write scope is what grants the write.
+  const scope = (await userSession.getTokenInfo()).scope || '';
+  if (!scope.includes('repo:com.linkedclaims.claim')) {
+    console.log(`ATProto: user ${userDid} session lacks claim-write scope (has: ${scope}), falling back to server`);
+    return undefined;
+  }
+  const { Agent } = await import('@atproto/api');
+  const result = await new Agent(userSession).com.atproto.repo.createRecord({ repo: userDid, collection: COLLECTION, record });
+  console.log(`ATProto published claim ${claim.id} to USER repo ${userDid} → ${result.data.uri}`);
+  return result;
+}
+
 export class AtprotoPublisher {
   /**
    * Publish a claim to ATProto. Fire-and-forget — never throws.
@@ -187,40 +211,12 @@ export class AtprotoPublisher {
       const record = mapClaimToRecord(claim);
       let result: any;
 
-      // Try user's OAuth session first
+      // Try user's OAuth session first. Whatever goes wrong with it, the server account publishes.
       if (userDid) {
-        const userSession = await AtprotoOAuth.getSession(userDid);
-        if (userSession) {
-          // Check if session has a scope that grants repo write access.
-          // We accept either com.linkedclaims.authFull (our custom scope, for when
-          // Bluesky supports minimal scopes) or the standard 'atproto' scope.
-          const tokenInfo = await userSession.getTokenInfo();
-          const scope = tokenInfo.scope || '';
-          // Only attempt a user-repo write if they actually granted the granular
-          // claim-write scope (via the claim-create step-up). `atproto` alone is
-          // identity only and does NOT grant repo write.
-          if (scope.includes('repo:com.linkedclaims.claim')) {
-            try {
-              const { Agent } = await import('@atproto/api');
-              const userAgent = new Agent(userSession);
-
-              result = await userAgent.com.atproto.repo.createRecord({
-                repo: userDid,
-                collection: COLLECTION,
-                record,
-              });
-
-              console.log(`ATProto published claim ${claim.id} to USER repo ${userDid} → ${result.data.uri}`);
-            } catch (userErr) {
-              // Don't abort — fall through to the server fallback below.
-              console.error(`ATProto: user-repo publish failed for claim ${claim.id}, falling back to server:`, userErr);
-              result = undefined;
-            }
-          } else {
-            console.log(`ATProto: user ${userDid} session lacks claim-write scope (has: ${scope}), falling back to server`);
-          }
-        } else {
-          console.log(`ATProto: no OAuth session for ${userDid}, falling back to server`);
+        try {
+          result = await publishAsUser(claim, record, userDid);
+        } catch (userErr) {
+          console.error(`ATProto: user-repo publish failed for claim ${claim.id}, falling back to server:`, userErr);
         }
       }
 

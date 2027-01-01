@@ -10,6 +10,7 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './lib/swagger';
 import { initializeServerKeys, getServerPublicKey } from './lib/crypto';
 import { AtprotoIndexer } from './services/atprotoIndexer';
+import { keepPublishing } from './services/atprotoBackfill';
 
 // Load environment variables
 dotenv.config();
@@ -411,6 +412,8 @@ app.listen(PORT, () => {
 
   // Start ATProto Jetstream indexer (if enabled via ATPROTO_INDEX_ENABLED=true)
   AtprotoIndexer.start();
+  // Publish every claim not yet on ATProto (if enabled via ATPROTO_PUBLISH_ALL=true)
+  keepPublishing().catch(console.error);
 });
 
 export default app;

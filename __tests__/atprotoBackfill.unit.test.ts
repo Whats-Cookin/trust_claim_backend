@@ -1,5 +1,5 @@
 jest.mock('../src/lib/prisma', () => ({
-  prisma: { claim: { count: jest.fn(), findMany: jest.fn(), update: jest.fn() } },
+  prisma: { claim: { count: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), update: jest.fn() } },
 }));
 jest.mock('../src/lib/claimHolds', () => ({ heldClaimIds: jest.fn().mockResolvedValue([3]) }));
 jest.mock('../src/services/atprotoPublisher', () => ({
@@ -15,7 +15,8 @@ const DID = 'did:plc:server';
 
 function setup(ids: number[]) {
   (prisma.claim.count as jest.Mock).mockResolvedValue(ids.length);
-  (prisma.claim.findMany as jest.Mock).mockImplementation(({ where }) => Promise.resolve(ids.filter((id) => id > where.id.gt).map(claim)));
+  (prisma.claim.findMany as jest.Mock).mockImplementation(({ where, take }) => Promise.resolve(ids.filter((id) => id > where.id.gt).slice(0, take).map(claim)));
+  (prisma.claim.findFirst as jest.Mock).mockImplementation(({ where }) => Promise.resolve(claim(where.id)));
 }
 
 function fakeAgent(results: Array<() => any>) {
@@ -50,7 +51,7 @@ describe('ATProto publish backfill', () => {
     const tally = await publishBackfill({ ...opts(), dryRun: true, agent });
     expect(createRecord).not.toHaveBeenCalled();
     expect(prisma.claim.update).not.toHaveBeenCalled();
-    expect(tally).toEqual({ published: 2, skipped: 1, failed: 0 });
+    expect(tally).toEqual({ published: 2, skipped: 1, failed: 0, stoppedAt: null });
   });
 
   it('saves each address as soon as its record is made, oldest first, skipping held claims', async () => {
@@ -62,7 +63,7 @@ describe('ATProto publish backfill', () => {
       'create https://live.linkedtrust.us/api/claim/2', `save 2 at://${DID}/com.linkedclaims.claim/b`,
     ]);
     expect(createRecord.mock.calls[0][0].record.confidence).toBe('0.8');
-    expect(prisma.claim.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { claimAddress: null, id: { gt: 0 } }, orderBy: { id: 'asc' } }));
+    expect(prisma.claim.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ claimAddress: null, id: { gt: 0 } }), orderBy: { id: 'asc' } }));
   });
 
   it('keeps to the rate asked for', async () => {
@@ -87,7 +88,52 @@ describe('ATProto publish backfill', () => {
     const { agent } = fakeAgent([fail(400), ok('b')]);
     const tally = await publishBackfill({ ...opts(), dryRun: false, agent });
     expect(prisma.claim.update).toHaveBeenCalledTimes(1);
-    expect(tally).toEqual({ published: 1, skipped: 0, failed: 1 });
+    expect(tally).toEqual({ published: 1, skipped: 0, failed: 1, stoppedAt: null });
+  });
+
+  it('does not try a refused claim again', async () => {
+    setup([1]);
+    const refused = new Set<number>();
+    const { agent, createRecord } = fakeAgent([fail(400)]);
+    await publishBackfill({ ...opts(), dryRun: false, agent, refused });
+    await publishBackfill({ ...opts(), dryRun: false, agent, refused });
+    expect(createRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops when the sign-in is not taken, and blames no claim for it', async () => {
+    setup([1]);
+    const refused = new Set<number>();
+    const { agent } = fakeAgent([fail(401)]);
+    await expect(publishBackfill({ ...opts(), dryRun: false, agent, refused })).rejects.toThrow('x');
+    expect(refused.size).toBe(0);
+  });
+
+  it('leaves out a claim that went out, or was deleted, since it was listed', async () => {
+    setup([1]);
+    (prisma.claim.findFirst as jest.Mock).mockResolvedValue(null);
+    const { agent, createRecord } = fakeAgent([]);
+    await publishBackfill({ ...opts(), dryRun: false, agent });
+    expect(createRecord).not.toHaveBeenCalled();
+  });
+
+  it('stops at the limit and says where, and goes on from there', async () => {
+    setup([1, 2, 4]);
+    const { agent, order } = fakeAgent([ok('a'), ok('b'), ok('d')]);
+    const first = await publishBackfill({ ...opts(), dryRun: false, agent, limit: 2 });
+    expect(first.stoppedAt).toBe(2);
+    const next = await publishBackfill({ ...opts(), dryRun: false, agent, limit: 2, afterId: 2 });
+    expect(next.stoppedAt).toBeNull();
+    expect(order.filter((o) => o.startsWith('save')).length).toBe(3);
+  });
+
+  it('does not publish twice what could not be saved', async () => {
+    setup([1]);
+    const refused = new Set<number>();
+    const { agent, createRecord } = fakeAgent([ok('a')]);
+    (prisma.claim.update as jest.Mock).mockRejectedValue(new Error('db'));
+    await publishBackfill({ ...opts(), dryRun: false, agent, refused });
+    await publishBackfill({ ...opts(), dryRun: false, agent, refused });
+    expect(createRecord).toHaveBeenCalledTimes(1);
   });
 
   it('will not run for real without a signed-in account', async () => {
