@@ -12,21 +12,28 @@
  *
  * Env vars:
  *   ATPROTO_INDEX_ENABLED  — set to "true" to enable (default: disabled)
- *   ATPROTO_INDEX_REPOS    — comma-separated DIDs to also backfill on startup (optional)
+ *   ATPROTO_INDEX_REPOS    — comma-separated DIDs to also backfill on startup (optional; every repo the
+ *                            relay lists as holding com.linkedclaims.claim is backfilled anyway)
  *   ATPROTO_JETSTREAM_URL  — Jetstream endpoint (default: wss://jetstream2.us-west.bsky.network/subscribe)
+ *   ATPROTO_RELAY_URL      — relay asked which repos hold claims (default: https://relay1.us-east.bsky.network)
+ *   ATPROTO_PLC_URL        — PLC directory for did:plc documents (default: https://plc.directory)
  */
 
 import { inside, prisma } from '../lib/prisma';
 
 
 const COLLECTION = 'com.linkedclaims.claim';
-const ATPROTO_PUBLIC_API = 'https://public.api.bsky.app';
 
 const DEFAULT_JETSTREAM = 'wss://jetstream2.us-west.bsky.network/subscribe';
+const DEFAULT_RELAY = 'https://relay1.us-east.bsky.network';
+const DEFAULT_PLC = 'https://plc.directory';
 
 let ws: any = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let enabled: boolean | null = null;
+// The last event seen, in Jetstream's microseconds: a reconnect picks up from a little before it.
+let lastTimeUs: number | null = null;
+const REPLAY_US = 5_000_000;
 
 // ── Config ────────────────────────────────────────────────
 
@@ -145,7 +152,8 @@ function connect(): void {
   }
 
   const url = (process.env.ATPROTO_JETSTREAM_URL || DEFAULT_JETSTREAM) +
-    '?wantedCollections=' + encodeURIComponent(COLLECTION);
+    '?wantedCollections=' + encodeURIComponent(COLLECTION) +
+    (lastTimeUs ? `&cursor=${lastTimeUs - REPLAY_US}` : '');
 
   console.log(`ATProto indexer: connecting to ${url}`);
 
@@ -162,6 +170,7 @@ function connect(): void {
   ws.on('message', async (data: Buffer) => {
     try {
       const event: JetstreamEvent = JSON.parse(data.toString());
+      if (event.time_us) lastTimeUs = event.time_us;
 
       if (event.kind !== 'commit') return;
       if (!event.commit) return;
@@ -198,14 +207,54 @@ function connect(): void {
 
 // ── Backfill from known repos ─────────────────────────────
 
+/**
+ * The PDS that holds a repo, from its DID document. Records are listed there: the Bluesky AppView
+ * answers com.atproto.repo.listRecords with 501 Method Not Implemented.
+ */
+export async function pdsOf(did: string): Promise<string | null> {
+  const docUrl = did.startsWith('did:plc:')
+    ? `${process.env.ATPROTO_PLC_URL || DEFAULT_PLC}/${did}`
+    : did.startsWith('did:web:') && !did.slice(8).includes(':')
+      ? `https://${decodeURIComponent(did.slice(8))}/.well-known/did.json`
+      : null;
+  if (!docUrl) return null;
+  const res = await fetch(docUrl);
+  if (!res.ok) return null;
+  const doc: any = await res.json();
+  const pds = (doc.service || []).find((s: any) => s?.id === '#atproto_pds' || s?.id === `${did}#atproto_pds`);
+  return typeof pds?.serviceEndpoint === 'string' ? pds.serviceEndpoint.replace(/\/+$/, '') : null;
+}
+
+/** Every repo the relay knows to hold claims, whoever publishes them. */
+export async function reposWithClaims(): Promise<string[]> {
+  const relay = process.env.ATPROTO_RELAY_URL || DEFAULT_RELAY;
+  const repos: string[] = [];
+  let cursor: string | undefined;
+  do {
+    let url = `${relay}/xrpc/com.atproto.sync.listReposByCollection?collection=${COLLECTION}&limit=500`;
+    if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`listReposByCollection: HTTP ${res.status}`);
+    const data: any = await res.json();
+    repos.push(...(data.repos || []).map((r: any) => r.did).filter(Boolean));
+    cursor = data.repos?.length ? data.cursor : undefined;
+  } while (cursor);
+  return repos;
+}
+
 async function backfillRepo(repo: string): Promise<number> {
   let imported = 0;
   let cursor: string | undefined;
 
-  console.log(`ATProto indexer: backfilling ${repo}...`);
+  const pds = await pdsOf(repo);
+  if (!pds) {
+    console.error(`ATProto indexer: no PDS found for ${repo}, not backfilled`);
+    return 0;
+  }
+  console.log(`ATProto indexer: backfilling ${repo} from ${pds}...`);
 
   while (true) {
-    let url = `${ATPROTO_PUBLIC_API}/xrpc/com.atproto.repo.listRecords?repo=${encodeURIComponent(repo)}&collection=${COLLECTION}&limit=100`;
+    let url = `${pds}/xrpc/com.atproto.repo.listRecords?repo=${encodeURIComponent(repo)}&collection=${COLLECTION}&limit=100`;
     if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
 
     const res = await fetch(url);
@@ -248,21 +297,23 @@ export class AtprotoIndexer {
     // Connect to Jetstream for live events
     connect();
 
-    // Backfill known repos if configured
-    const repos = process.env.ATPROTO_INDEX_REPOS;
-    if (repos) {
-      const repoList = repos.split(',').map(r => r.trim()).filter(Boolean);
-      // Run backfill in background, don't block startup
-      (async () => {
-        for (const repo of repoList) {
-          try {
-            await backfillRepo(repo);
-          } catch (err) {
-            console.error(`ATProto indexer: backfill failed for ${repo}:`, err);
-          }
+    // Backfill every repo that holds claims, plus any configured, in the background
+    const configured = (process.env.ATPROTO_INDEX_REPOS || '').split(',').map(r => r.trim()).filter(Boolean);
+    (async () => {
+      let listed: string[] = [];
+      try {
+        listed = await reposWithClaims();
+      } catch (err) {
+        console.error('ATProto indexer: could not list repos with claims:', err);
+      }
+      for (const repo of [...new Set([...configured, ...listed])]) {
+        try {
+          await backfillRepo(repo);
+        } catch (err) {
+          console.error(`ATProto indexer: backfill failed for ${repo}:`, err);
         }
-      })();
-    }
+      }
+    })();
   }
 
   /**
