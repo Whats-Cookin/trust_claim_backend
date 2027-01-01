@@ -76,6 +76,18 @@ export interface RequestView {
     many: string;
     /** On the button that opens the ask page from someone else’s. */
     yourself: string;
+    /** When whoever answers can start it too: the same page, for them. */
+    author?: {
+      /** The two ways to start, as each person would say it. */
+      asking: string;
+      writing: string;
+      steps: { icon: string; text: string }[];
+      name: string;
+      link: string;
+      linkHint: string;
+      linkWrong: string;
+      button: string;
+    };
   };
   /** What a post or a message shows when it links to the ask page. */
   post: { title: string; description: string };

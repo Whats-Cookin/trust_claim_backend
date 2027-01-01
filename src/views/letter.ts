@@ -32,6 +32,19 @@ export const letter: RequestView = {
     one: 'letter',
     many: 'letters',
     yourself: 'Ask for a recommendation letter',
+    author: {
+      asking: 'I need a letter',
+      writing: 'I’m writing one',
+      steps: [
+        { icon: 'letter', text: 'Add your letter, or write it on your letterhead' },
+        { icon: 'send', text: 'Sign it and send it to them' },
+      ],
+      name: 'Who it is for',
+      link: 'A link to them',
+      linkHint: 'Their profile or website',
+      linkWrong: 'Enter a link, like linkedin.com/in/them',
+      button: 'Next',
+    },
   },
   post: {
     title: 'Recommendation letter',
