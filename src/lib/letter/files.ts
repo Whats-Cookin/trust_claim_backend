@@ -277,6 +277,49 @@ function roomBeside(seen: Seen, rows: boolean[], tall: number, signedAt?: number
   return Math.min(signedAt ?? seen.rows(0, seen.width).lastIndexOf(true) + 1, lowest);
 }
 
+/**
+ * A line printed to sign on: a run of underscores on the last page, on the signer's line or just
+ * above their printed name ("By: ________" then "Name: ..."). In points from the top of the page.
+ * The lowest such line, as documents put the signature last.
+ */
+async function signingLine(pdf: Buffer, pageIndex: number, name: string): Promise<{ left: number; right: number; base: number } | null> {
+  return withPdf(pdf, (doc) => {
+    const page = doc.getPage(pageIndex) as any;
+    const pdfium = page.module;
+    const height = page.getOriginalSize().originalHeight;
+    const text = pdfium._FPDFText_LoadPage(page.pageIdx);
+    if (!text) return null;
+    const box = pdfium.wasmExports.malloc(32);
+    try {
+      const chars: { c: string; left: number; right: number; top: number; base: number }[] = [];
+      for (let i = 0, n = pdfium._FPDFText_CountChars(text); i < n; i++) {
+        pdfium._FPDFText_GetCharBox(text, i, box, box + 8, box + 16, box + 24);
+        const [left, right, bottom, top] = new Float64Array(pdfium.HEAPU8.slice(box, box + 32).buffer);
+        chars.push({ c: String.fromCharCode(pdfium._FPDFText_GetUnicode(text, i)), left, right, top: height - top, base: height - bottom });
+      }
+      // The lines of text, as runs of characters.
+      const lines: (typeof chars)[] = [];
+      for (const ch of chars) {
+        if (ch.c === '\r' || ch.c === '\n') { lines.push([]); continue; }
+        (lines[lines.length - 1] ?? (lines[0] = [])).push(ch);
+      }
+      const words = lines.map((line) => line.map((ch) => ch.c).join(''));
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const run = /_{8,}/.exec(words[i]);
+        if (!run) continue;
+        const near = words.slice(i, i + 3).join(' ');
+        if (!nameIsOn(near, name)) continue;
+        const under = lines[i].slice(run.index, run.index + run[0].length);
+        return { left: under[0].left, right: under[under.length - 1].right, base: Math.max(...under.map((ch) => ch.base)) };
+      }
+      return null;
+    } finally {
+      pdfium.wasmExports.free(box);
+      pdfium._FPDFText_ClosePage(text);
+    }
+  });
+}
+
 /** Programs inside a PDF run when it is opened. A letter has no use for them. */
 function dropPrograms(doc: PDFDocument): void {
   for (const name of ['OpenAction', 'AA']) doc.catalog.delete(PDFName.of(name));
@@ -310,6 +353,7 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
 
   const text = seen && !by.signed ? await withPdf(pdf, (d) => d.getPage(last).getText()) : '';
   const gap = seen && nameIsOn(text, by.name) ? signingGap(seen.lines(), box.width) : null;
+  const line = seen && !gap && !by.signed ? await signingLine(pdf, last, by.name) : null;
   // Word for word, or a middle name was added since.
   const printed = text.replace(/\s+/g, ' ').includes(by.name);
 
@@ -328,7 +372,17 @@ export async function signPdf(pdf: Buffer, by: { name: string; when: string; sig
     extra.drawPage(what, { x: box.width - right - what.width, y: box.height - 72 - what.height });
   };
 
-  if (gap || by.signed) {
+  if (line) {
+    // Their ink stands on the line, as a pen would.
+    const ink = await strip('ink', 0);
+    const scale = Math.min(1, 40 / ink.height, (line.right - line.left) / ink.width);
+    put(ink, line.left, line.base - ink.height * scale + 4, scale);
+    const code = await strip('code', 0);
+    const x = box.width - right - code.width;
+    const down = roomBeside(seen!, seen!.rows(x - 8, x + code.width + 8), code.height, line.base);
+    if (down === null) putOnNewPage(code);
+    else put(code, x, down + AIR.code);
+  } else if (gap || by.signed) {
     if (gap) {
       const ink = await strip('ink', 0);
       const tall = gap.bottom - gap.top;

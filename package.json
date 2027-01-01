@@ -20,6 +20,7 @@
     "@atproto/api": "^0.19.4",
     "@atproto/oauth-client-node": "^0.3.17",
     "@hyzyla/pdfium": "^2.1.13",
+    "@libpdf/core": "0.5.4",
     "@myriaddreamin/typst-ts-node-compiler": "^0.7.0",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",

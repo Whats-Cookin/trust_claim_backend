@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { isBlocked } from './blockedUsers';
 import { requireSecret } from './secrets';
+import type { Prisma } from '@prisma/client';
 import type { Answering } from './requests';
 
 export interface AuthRequest extends Request {
@@ -15,6 +16,8 @@ export interface AuthRequest extends Request {
   answering?: Answering;
   /** Set by the internal route alone: this server makes the claim itself. */
   asServer?: boolean;
+  /** Set by our own route handlers when files were made for the claim first: the id in them, and the files, whose hashes are signed with it. */
+  prepared?: { claimId: number; evidence: Omit<Prisma.ImageCreateManyInput, 'claimId'>[] };
 }
 
 // Simple JWT verification middleware

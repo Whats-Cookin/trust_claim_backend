@@ -40,7 +40,9 @@ export const isDrawnName = (image: Pick<Image, 'metadata'>): boolean => (image.m
 /** A signed letter, as a PDF (lib/letter). */
 export const isLetter = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'letter';
 /** What a list of photos and videos shows. */
-export const isPhotoOrVideo = (image: Pick<Image, 'metadata'>): boolean => !isDrawnName(image) && !isLetter(image);
+/** A document its signer signed here, as it came or as signed (api/documents.ts). */
+export const isDocument = (image: Pick<Image, 'metadata'>): boolean => (image.metadata as any)?.type === 'document';
+export const isPhotoOrVideo = (image: Pick<Image, 'metadata'>): boolean => !isDrawnName(image) && !isLetter(image) && !isDocument(image);
 
 /** sha2-256 multihash as LinkedClaims writes it (digestMultibase: zQm...). */
 export const digestMultibase = (sha256Hex: string): string => 'z' + base58(Buffer.concat([Buffer.from([0x12, 0x20]), Buffer.from(sha256Hex, 'hex')]));

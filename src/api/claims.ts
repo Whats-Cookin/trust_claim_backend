@@ -873,7 +873,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // What a signer adds can differ in its object alone; prepareAddition looks for repeats.
     // Two letters can differ in their file alone.
     // The one that is there says what this one does, so it is named whatever it is about.
-    if (!replaceTarget && !answering?.addsTo && !answering?.evidence) {
+    if (!replaceTarget && !answering?.addsTo && !answering?.evidence && !req.prepared) {
       const exactDuplicate = await inside.claim.findFirst({
         where: {
           subject: claimData.subject,
@@ -948,6 +948,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
       return res.status(400).json({ success: false, error: `Upload the video with exposure ${exposure}, like the claim it is for.`, code: 'VIDEO_EXPOSURE' });
     }
 
+    const evidence = answering?.evidence ?? req.prepared?.evidence;
     // A verified wallet proof is kept as is; everything else is signed as witnessed.
     let proof: string | null = keptClientProof;
     if (!proof) {
@@ -959,7 +960,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             via: keptClientProof ? 'ethereum-signature' : via,
             ...(answering?.addsTo && !answering.vouches && { signerOf: claimUri(answering.addsTo) }),
             ...(answering?.unsignedBy ? { unsignedBy: answering.unsignedBy } : answering && claimData.author && { typedName: claimData.author }),
-            ...(answering?.evidence && { evidence: answering.evidence.map((file) => file.digestMultibase!) }),
+            ...(evidence && { evidence: evidence.map((file) => file.digestMultibase!) }),
             ...(corrects?.proof && { corrects: JSON.parse(corrects.proof).created }),
             ...(hidden && { exposure }),
           },
@@ -978,7 +979,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
     // never deleted — on carry they are re-pointed; otherwise left in place (unlinked).
     console.log('Creating claim in database...');
     let newClaim;
-    const claimId = answerId ?? (hidden ? await privateClaimId() : null);
+    const claimId = answerId ?? req.prepared?.claimId ?? (hidden ? await privateClaimId() : null);
     const filesOf = hidden && carryMediaFromClaimId ? await databaseFor(req, carryMediaFromClaimId) : null;
     try {
       newClaim = await prisma.$transaction(async (tx) => {
@@ -999,7 +1000,7 @@ export async function createClaim(req: AuthRequest, res: Response): Promise<Resp
             ON CONFLICT (claim_id) DO NOTHING
           `;
         }
-        if (answering?.evidence) await tx.image.createMany({ data: answering.evidence.map((file) => ({ ...file, claimId: created.id })) });
+        if (evidence) await tx.image.createMany({ data: evidence.map((file) => ({ ...file, claimId: created.id })) });
         if (corrects) {
           await tx.edge.createMany({ data: edges });
           await tx.node.updateMany({ where: { claimId: created.id, entType: 'CLAIM' }, data: { name: created.claim, descrip: graphText(created) } });

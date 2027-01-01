@@ -24,6 +24,7 @@ import * as credentialAdminApi from './api/credentialAdmin';
 import * as credentialOffersApi from './api/credentialOffers';
 import * as testimonialRequestsApi from './api/testimonialRequests';
 import * as lettersApi from './api/letters';
+import * as documentsApi from './api/documents';
 import * as signOwnApi from './api/signOwn';
 import * as requestViewsApi from './api/requestViews';
 import * as claimPagesApi from './api/claimPages';
@@ -292,6 +293,7 @@ const vouchLimit = rateLimit({ name: 'vouch', max: 20, windowMs: HOUR });
 // A letter's file comes in only from the asker who holds the key, a few times an hour.
 const documentLimit = rateLimit({ name: 'letter-file', max: 20, windowMs: HOUR, key: (req) => req.params.token });
 const documentAddressLimit = rateLimit({ name: 'letter-file-address', max: 200, windowMs: HOUR });
+const documentSignLimit = rateLimit({ name: 'document-sign', max: 60, windowMs: HOUR });
 app.post('/api/testimonial-requests/:token/unsigned', optionalToken, answerLimit, failSafe(requestViewsApi.prepareUnsigned), claimsApi.createClaim);
 app.post('/api/claims/:id/vouch', optionalToken, vouchLimit, failSafe(requestViewsApi.prepareVouch), claimsApi.createClaim);
 app.put('/api/testimonial-requests/:token/document', documentAddressLimit, documentLimit, failSafe(lettersApi.checkAsker), lettersApi.readFile, publicOnly, failSafe(lettersApi.putDocument));
@@ -299,6 +301,9 @@ app.delete('/api/testimonial-requests/:token/document', documentLimit, failSafe(
 app.get('/api/testimonial-requests/:token/document.pdf', pictureLimit, failSafe(lettersApi.getDocument));
 app.get('/api/testimonial-requests/:token/document/:page.jpg', pictureLimit, failSafe(lettersApi.getDocument));
 app.get('/api/claims/:id/letter.pdf', pictureLimit, atTheDoor, failSafe(lettersApi.getLetter));
+app.post('/api/documents/signatures', optionalToken, documentSignLimit, failSafe(documentsApi.prepareSignature), claimsApi.createClaim);
+app.get('/api/documents/root-ca.pem', pictureLimit, documentsApi.getRoot);
+app.get('/api/claims/:id/document.pdf', pictureLimit, atTheDoor, failSafe(documentsApi.getDocument));
 app.get('/api/claims/:id/letter/:page.jpg', pictureLimit, atTheDoor, failSafe(lettersApi.getLetterPage));
 app.post('/api/testimonial-requests/:token/answers', optionalToken, answerLimit, failSafe(requestViewsApi.prepareAnswer), claimsApi.createClaim);
 app.put('/api/testimonial-requests/:token', inviteWriteLimit, failSafe(requestViewsApi.changeRequest));

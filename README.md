@@ -358,6 +358,13 @@ LT_MEDIA_READ_URLS=''
 # A folder for the files of private claims, outside everything a web server reads. Back it up: they are nowhere else.
 LT_PRIVATE_FILES='/var/lib/linkedtrust/private-files'
 
+# LinkedTrust's seal inside signed PDFs (docs/document-signing.md): the key (PEM, PKCS#8) and the certificates
+# (PEM, the seal's first, then the root). Unset: POST /api/documents/signatures answers 503.
+LT_SEAL_KEY=''
+LT_SEAL_CERT=''
+# RFC 3161 timestamp authority for the seal. Default https://freetsa.org/tsr
+LT_SEAL_TSA=''
+
 # Request views (src/views): the saved claim shown as the example on each ask page. Unset: no example.
 ENDORSEMENT_EXAMPLE_CLAIM=''
 LETTER_EXAMPLE_CLAIM=''

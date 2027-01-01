@@ -63,14 +63,14 @@ export async function removeDocument(req: Request, res: Response): Promise<any> 
   return res.json({ document: null });
 }
 
-function sendPdf(res: Response, file: Buffer, name: string, cache: string): Response {
+export function sendPdf(res: Response, file: Buffer, name: string, cache: string, plain = 'letter.pdf'): Response {
   return res
     .type('pdf')
     .set('Cache-Control', cache)
     .set('X-Content-Type-Options', 'nosniff')
     // helmet's policy is for pages; browsers read a PDF with a plugin of their own.
     .set('Content-Security-Policy', "frame-ancestors 'self'")
-    .set('Content-Disposition', `inline; filename="letter.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`)
+    .set('Content-Disposition', `inline; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}`)
     .send(file);
 }
 

@@ -2,15 +2,21 @@
 // its memory: a file that hangs or fills it takes nobody else's page down.
 
 import { fork } from 'child_process';
+import type { DigestAlgorithm } from '@libpdf/core';
 import * as files from './files';
 import { FileProblem } from './files';
+import { signBytes } from '../seal/key';
+import * as sealing from '../seal/seal';
 
 const TIME_MS = 30_000;
 const MEMORY_MB = 512;
 const AT_ONCE = 3;
 
-type Work = Pick<typeof files, 'readUpload' | 'pagePictures' | 'writeLetter' | 'signPdf'>;
-interface Reply { done?: unknown; problem?: string; error?: string }
+type Work = Pick<typeof files, 'readUpload' | 'pagePictures' | 'writeLetter' | 'signPdf'> & {
+  sealPdf: (pdf: Buffer, by: sealing.SealBy) => Promise<Buffer>;
+};
+/** From the file's process: its answer, or bytes for the seal's key, which only this process has. */
+interface Reply { done?: unknown; problem?: string; error?: string; sign?: { data: Uint8Array; algorithm: DigestAlgorithm } }
 
 let running = 0;
 const waiting: (() => void)[] = [];
@@ -36,7 +42,15 @@ async function inOwnProcess(name: string, args: unknown[]): Promise<unknown> {
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       });
       const late = setTimeout(() => child.kill('SIGKILL'), TIME_MS);
-      child.on('message', ({ done, problem, error }: Reply) => {
+      child.on('message', ({ done, problem, error, sign }: Reply) => {
+        if (sign) {
+          try {
+            child.send({ signed: signBytes(sign.data, sign.algorithm as 'SHA-256') });
+          } catch (failed) {
+            child.send({ signed: null, error: String(failed) });
+          }
+          return;
+        }
         clearTimeout(late);
         child.kill();
         if (problem) reject(new FileProblem(problem));
@@ -66,12 +80,30 @@ export const readUpload = job('readUpload');
 export const pagePictures = job('pagePictures');
 export const writeLetter = job('writeLetter');
 export const signPdf = job('signPdf');
+export const sealPdf = job('sealPdf');
+
+/** In the file's process: the seal's signature, from the process that has the key. */
+let signing: { resolve: (signed: Uint8Array) => void; reject: (error: Error) => void } | null = null;
+const askToSign: sealing.SignBytes = (data, algorithm) =>
+  new Promise((resolve, reject) => {
+    signing = { resolve, reject };
+    process.send!({ sign: { data, algorithm } });
+  });
 
 if (require.main === module) {
-  process.on('message', async ({ name, args }: { name: keyof Work; args: unknown[] }) => {
+  process.on('message', async (message: { name: keyof Work; args: unknown[] } | { signed: Uint8Array | null; error?: string }) => {
+    if ('signed' in message) {
+      const waiting = signing;
+      signing = null;
+      if (message.signed) waiting?.resolve(new Uint8Array(message.signed));
+      else waiting?.reject(new Error(message.error || 'Could not sign'));
+      return;
+    }
+    const { name, args } = message;
     let reply: Reply;
     try {
-      reply = { done: await (files[name] as (...a: unknown[]) => Promise<unknown>)(...args) };
+      const work = name === 'sealPdf' ? (pdf: Buffer, by: sealing.SealBy) => sealing.sealPdf(pdf, by, askToSign) : (files[name] as (...a: unknown[]) => Promise<unknown>);
+      reply = { done: await (work as (...a: unknown[]) => Promise<unknown>)(...args) };
     } catch (error: any) {
       reply = error instanceof FileProblem ? { problem: error.message } : { error: String(error?.stack || error) };
     }
