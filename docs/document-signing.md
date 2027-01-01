@@ -24,7 +24,7 @@ Each part does one thing and can be used without the others.
 
 | Part | Does | Where |
 |---|---|---|
-| Stamp | Puts the drawn name over the printed name (or under the last lines), and the QR code | `src/lib/letter/files.ts` `signPdf` (exists) |
+| Stamp | Puts the drawn name on a printed signature line (a run of underscores by the signer's name), or in the gap above the printed name, or under the last lines; and the QR code | `src/lib/letter/files.ts` `signPdf` |
 | Seal | PAdES signature inside the PDF, with a timestamp | `src/lib/seal/` |
 | Claim | `SIGNED` claim about the document, hashes inside its signature | `src/api/documents.ts`, `createClaim` |
 | App | The owner's page, the signer's page, the done page | its own repo, calls this API |
