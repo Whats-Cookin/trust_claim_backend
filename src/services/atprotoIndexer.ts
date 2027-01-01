@@ -20,6 +20,8 @@
  */
 
 import { inside, prisma } from '../lib/prisma';
+import { ourClaimId } from './atprotoPublisher';
+import { getBaseUrl } from '../lib/validators';
 
 
 const COLLECTION = 'com.linkedclaims.claim';
@@ -34,6 +36,8 @@ let enabled: boolean | null = null;
 // The last event seen, in Jetstream's microseconds: a reconnect picks up from a little before it.
 let lastTimeUs: number | null = null;
 const REPLAY_US = 5_000_000;
+// The instance where claims are tried out. What it published is test data everywhere but there.
+const TRIAL_INSTANCE = 'dev.linkedtrust.us';
 
 // ── Config ────────────────────────────────────────────────
 
@@ -71,14 +75,34 @@ function mapHowKnown(val?: string): string | null {
   return valid.includes(val) ? val : null;
 }
 
-async function importRecord(did: string, rkey: string, cid: string, record: any): Promise<void> {
+const hostOf = (uri: unknown): string | null => {
+  try {
+    return typeof uri === 'string' ? new URL(uri).host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Why a record is not imported, or null to import it. */
+export async function notImported(record: any): Promise<string | null> {
+  const here = hostOf(getBaseUrl());
+  const addresses = [record.claimUri, record.respondAt, record.source?.uri];
+  if (here !== TRIAL_INSTANCE && addresses.some((uri) => hostOf(uri) === TRIAL_INSTANCE)) return 'a test claim';
+  // A copy of one of our own claims, published from here: it is that claim, not a new one.
+  const ours = ourClaimId(record.claimUri);
+  if (ours && (await inside.claim.findFirst({ where: { id: ours }, select: { id: true } }))) return `claim ${ours} here`;
+  return null;
+}
+
+async function importRecord(did: string, rkey: string, cid: string, record: any): Promise<boolean> {
   const atUri = `at://${did}/${COLLECTION}/${rkey}`;
 
   // Check if we already have this claim (by claimAddress)
   const existing = await inside.claim.findFirst({
     where: { claimAddress: atUri }
   });
-  if (existing) return; // Already indexed
+  if (existing) return false; // Already indexed
+  if (await notImported(record)) return false;
 
   // Map ATProto record to Claim data
   const claimData: any = {
@@ -135,6 +159,7 @@ async function importRecord(did: string, rkey: string, cid: string, record: any)
       }
     }
   }
+  return true;
 }
 
 // ── Jetstream Connection ──────────────────────────────────
@@ -269,8 +294,7 @@ async function backfillRepo(repo: string): Promise<number> {
     for (const r of records) {
       if (!r.value?.subject) continue;
       try {
-        await importRecord(repo, r.uri.split('/').pop(), r.cid || '', r.value);
-        imported++;
+        if (await importRecord(repo, r.uri.split('/').pop(), r.cid || '', r.value)) imported++;
       } catch (err) {
         console.error(`ATProto indexer: backfill import error:`, err);
       }

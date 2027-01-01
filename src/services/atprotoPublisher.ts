@@ -21,6 +21,7 @@
 import { prisma } from '../lib/prisma';
 import { isAllPublic } from '../lib/exposure';
 import { AtprotoOAuth } from './atprotoOAuth';
+import { getBaseUrl } from '../lib/validators';
 
 const COLLECTION = 'com.linkedclaims.claim';
 
@@ -36,6 +37,13 @@ function isEnabled(): boolean {
     console.log('ATProto publisher disabled: ATPROTO_HANDLE and ATPROTO_APP_PASSWORD not set');
   }
   return enabled;
+}
+
+/** The server account, signed in; null when it is not configured or cannot sign in. */
+export async function serverAgent(): Promise<any> {
+  if (!isEnabled()) return null;
+  const atpAgent = await ensureAgent();
+  return atpAgent?.session ? atpAgent : null;
 }
 
 async function ensureAgent(): Promise<any> {
@@ -72,13 +80,21 @@ async function ensureAgent(): Promise<any> {
   return agent;
 }
 
+const claimUriRoot = (): string => `${process.env.BASE_URL || 'https://live.linkedtrust.us'}/api/claim/`;
+
 function buildClaimUri(claim: any): string {
   // If claim already has a claimAddress, use it
   if (claim.claimAddress) return claim.claimAddress;
 
   // Generate from BASE_URL + claim ID
-  const baseUrl = process.env.BASE_URL || 'https://live.linkedtrust.us';
-  return `${baseUrl}/api/claim/${claim.id}`;
+  return `${claimUriRoot()}${claim.id}`;
+}
+
+/** The claim here that a published claimUri is the address of, or 0: as made above, or the claim's own page. */
+export function ourClaimId(uri: unknown): number {
+  if (typeof uri !== 'string') return 0;
+  const root = [claimUriRoot(), `${getBaseUrl()}/claims/`].find((r) => uri.startsWith(r));
+  return root ? Number(/^(\d{1,9})$/.exec(uri.slice(root.length))?.[1] ?? 0) : 0;
 }
 
 function buildRespondAt(claim: any): string {
@@ -90,7 +106,7 @@ function buildRespondAt(claim: any): string {
 /**
  * Map a DB claim to a com.linkedclaims.claim ATProto record.
  */
-function mapClaimToRecord(claim: any): Record<string, any> {
+export function mapClaimToRecord(claim: any): Record<string, any> {
   const record: Record<string, any> = {
     $type: COLLECTION,
     claimUri: buildClaimUri(claim),
@@ -101,7 +117,8 @@ function mapClaimToRecord(claim: any): Record<string, any> {
 
   if (claim.object) record.object = claim.object;
   if (claim.statement) record.statement = claim.statement;
-  if (claim.confidence !== null && claim.confidence !== undefined) record.confidence = claim.confidence;
+  // A string in the lexicon: the ATProto data model has no floats.
+  if (claim.confidence !== null && claim.confidence !== undefined) record.confidence = String(claim.confidence);
   if (claim.stars !== null && claim.stars !== undefined) record.stars = claim.stars;
   if (claim.aspect) record.aspect = claim.aspect;
   if (claim.respondAt || claim.id) record.respondAt = buildRespondAt(claim);
@@ -147,6 +164,13 @@ function mapClaimToRecord(claim: any): Record<string, any> {
   return record;
 }
 
+/** Whether a claim may go out: not one that came from ATProto, and nothing private. */
+export async function mayPublish(claim: any): Promise<boolean> {
+  if (claim.claimAddress && claim.claimAddress.startsWith('at://')) return false;
+  // What goes out here can't be taken back, so nothing private does.
+  return isAllPublic(claim);
+}
+
 export class AtprotoPublisher {
   /**
    * Publish a claim to ATProto. Fire-and-forget — never throws.
@@ -157,12 +181,8 @@ export class AtprotoPublisher {
    */
   static async publishClaim(claim: any, userDid?: string): Promise<void> {
     try {
-      // Don't re-publish claims that came FROM ATProto (indexed via Jetstream)
-      if (claim.claimAddress && claim.claimAddress.startsWith('at://')) {
-        return;
-      }
-      // What goes out here can't be taken back, so nothing private does.
-      if (!(await isAllPublic(claim))) return;
+      // Not claims that came FROM ATProto (indexed via Jetstream), and nothing private
+      if (!(await mayPublish(claim))) return;
 
       const record = mapClaimToRecord(claim);
       let result: any;
@@ -208,8 +228,8 @@ export class AtprotoPublisher {
       if (!result) {
         if (!isEnabled()) return;
 
-        const atpAgent = await ensureAgent();
-        if (!atpAgent?.session) {
+        const atpAgent = await serverAgent();
+        if (!atpAgent) {
           console.error('ATProto publisher: not authenticated, skipping claim', claim.id);
           return;
         }

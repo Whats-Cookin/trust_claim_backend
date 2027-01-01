@@ -3,8 +3,8 @@ jest.mock('../src/lib/prisma', () => ({
   prisma: { claim: { create: jest.fn().mockImplementation(({ data }) => ({ id: 1, ...data })) }, image: { create: jest.fn() } },
 }));
 
-import { AtprotoIndexer, pdsOf, reposWithClaims } from '../src/services/atprotoIndexer';
-import { prisma } from '../src/lib/prisma';
+import { AtprotoIndexer, notImported, pdsOf, reposWithClaims } from '../src/services/atprotoIndexer';
+import { inside, prisma } from '../src/lib/prisma';
 
 const DID = 'did:plc:hcwfdlmprcc335oixyfsw7u3';
 const PDS = 'https://chalciporus.us-west.host.bsky.network';
@@ -14,6 +14,7 @@ describe('ATProto indexer backfill', () => {
   const fetchMock = jest.fn();
   beforeEach(() => {
     jest.clearAllMocks();
+    process.env.BASE_URL = process.env.FRONTEND_URL = 'https://live.linkedtrust.us';
     (global as any).fetch = fetchMock;
   });
 
@@ -50,5 +51,18 @@ describe('ATProto indexer backfill', () => {
       .mockReturnValueOnce(json({ repos: [] }));
     expect(await reposWithClaims()).toEqual(['did:plc:a', 'did:plc:b']);
     expect(fetchMock.mock.calls[0][0]).toContain('com.atproto.sync.listReposByCollection?collection=com.linkedclaims.claim');
+  });
+
+  it('does not import what the trial instance published', async () => {
+    expect(await notImported({ subject: 'urn:company:acn', claimUri: 'https://dev.linkedtrust.us/api/claim/126242' })).toBe('a test claim');
+    expect(await notImported({ subject: 'x', respondAt: 'https://dev.linkedtrust.us/api/claim/5/validate' })).toBe('a test claim');
+    expect(await notImported({ subject: 'https://veida.ai', source: { uri: 'at://did:plc:x/dev.keytrace.claim/1' } })).toBeNull();
+  });
+
+  it('does not import a copy of a claim that is here already', async () => {
+    (inside.claim.findFirst as jest.Mock).mockResolvedValueOnce({ id: 42 });
+    expect(await notImported({ subject: 'x', claimUri: 'https://live.linkedtrust.us/api/claim/42' })).toBe('claim 42 here');
+    expect(inside.claim.findFirst).toHaveBeenCalledWith({ where: { id: 42 }, select: { id: true } });
+    expect(await notImported({ subject: 'x', claimUri: 'https://live.linkedtrust.us/api/claim/43' })).toBeNull();
   });
 });
